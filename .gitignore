@@ -1,0 +1,21 @@
+# Dependencies & Build Outputs
+node_modules/
+dist/
+release/
+
+# Python Engine Venv, Cache & PyInstaller Artifacts
+engine/.venv/
+engine/__pycache__/
+engine/build/
+engine/dist/
+engine/models/*.onnx
+engine/models/*.tmp
+
+# Binaries, Logs & Local Secrets
+*.exe
+*.tmp
+*.log
+.env
+.env.local
+.DS_Store
+Thumbs.db
