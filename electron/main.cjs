@@ -209,9 +209,9 @@ app.whenReady().then(() => {
 
       if (range) {
         const parts = range.replace(/bytes=/, '').split('-');
-        const start = parseInt(parts[0], 10);
-        const end = parts[1] ? parseInt(parts[1], 10) : Math.min(start + 2 * 1024 * 1024 - 1, stat.size - 1);
-        const chunkSize = end - start + 1;
+        const start = Math.max(0, parseInt(parts[0], 10) || 0);
+        const end = parts[1] ? Math.min(parseInt(parts[1], 10), stat.size - 1) : stat.size - 1;
+        const chunkSize = Math.max(1, end - start + 1);
         const stream = fs.createReadStream(filePath, { start, end });
         return new Response(stream, {
           status: 206,

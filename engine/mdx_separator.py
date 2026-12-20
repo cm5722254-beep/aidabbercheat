@@ -165,6 +165,15 @@ def separate_vocals_mdx(input_wav: str, bgm_out: str, vocals_out: str, progress_
         pred_spec[0, :dim_f, :dim_t] = pred[0] + 1j * pred[1]
         pred_spec[1, :dim_f, :dim_t] = pred[2] + 1j * pred[3]
 
+        # Soft Wiener vocal-bleed suppressor: eliminates faint scratchy/metallic vocal artifacts
+        # ('រ៉ែរ៉ែៗ') in BGM bins where original speech strongly dominates, while keeping pure BGM & SFX crisp!
+        mag_inst = np.abs(pred_spec[:, :dim_f, :dim_t])
+        mag_voc = np.abs(spec[:, :dim_f, :dim_t] - pred_spec[:, :dim_f, :dim_t])
+        ratio = mag_inst / (mag_inst + mag_voc + 1e-7)
+        # Smooth suppression curve: keeps bins where inst >= voc untouched, attenuates vocal-dominated bleed
+        soft_mask = np.clip((ratio - 0.18) / 0.32, 0.08, 1.0)
+        pred_spec[:, :dim_f, :dim_t] *= soft_mask
+
         est_chunk = _istft_torch_compat(pred_spec, N_FFT, HOP, window, chunk_size)
         valid_out = est_chunk[:, trim:trim + gen_size]
         write_end = min(start + gen_size, orig_len)

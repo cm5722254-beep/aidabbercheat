@@ -31,6 +31,7 @@ import {
   LogOut,
   LogIn,
   HelpCircle,
+  Scissors,
 } from 'lucide-react';
 import {
   TARGET_LANGUAGES,
@@ -54,6 +55,7 @@ import VisualStudioView, {
   DEFAULT_BRANDING,
 } from './components/VisualStudioView';
 import PosterStudioView from './components/PosterStudioView';
+import VideoToolsView from './components/VideoToolsView';
 import {
   supabase,
   loadCloudProfile,
@@ -684,6 +686,7 @@ export default function App() {
             {[
               { id: 'studio', label: 'Dubbing Studio', icon: Film },
               { id: 'batch', label: 'Batch Folder', icon: FolderOpen },
+              { id: 'tools', label: 'Merge & Split', icon: Scissors },
               { id: 'visual', label: 'Effects & Subs', icon: Sliders },
               { id: 'poster', label: 'AI Poster Studio', icon: Sparkles },
               { id: 'favorites', label: 'Favorites', icon: Star, badge: favorites.length || null },
@@ -803,6 +806,17 @@ export default function App() {
               dubVolume={dubVolume}
               burnSubtitles={burnSubtitles}
               exportSrt={exportSrt}
+              progress={progress}
+              onAddLog={addLog}
+              onExportAdded={(entry) => {
+                setExportsHistory((prev) => [entry, ...prev]);
+                if (user) saveCloudHistory(user.id, entry).catch(() => {});
+              }}
+            />
+          )}
+
+          {activeTab === 'tools' && (
+            <VideoToolsView
               progress={progress}
               onAddLog={addLog}
               onExportAdded={(entry) => {

@@ -2090,13 +2090,17 @@ def export_internal(cfg: dict) -> dict:
     mix_segments_chunked(ffmpeg, segments, dub_track, work_dir, total_dur)
 
     threads = str(safe_cpu_threads())
-    emit("progress", stage="export", percent=45, message="Mixing dubbed voice track with background music...")
+    emit("progress", stage="export", percent=45, message="Polishing BGM & mixing dubbed voice with smooth sidechain ducking...")
     final_audio = str(work_dir / "final_mix.wav")
     if bgm_path and os.path.exists(bgm_path) and bgm_volume > 0.001:
+        # 1) Clean faint scratchy/metallic vocal-bleed noise floor from BGM (highpass + gentle afftdn)
+        # 2) Split dub track -> use as sidechain trigger to smoothly duck BGM during Khmer speech
+        # 3) Mix ducked BGM + crystal-clear dubbed voice + brickwall limiter
         fc = (
-            f"[0:a]volume={bgm_volume:.3f},apad=whole_dur={total_dur:.3f},atrim=0:{total_dur:.3f}[bgm];"
-            f"[1:a]volume={dub_volume:.3f},apad=whole_dur={total_dur:.3f},atrim=0:{total_dur:.3f}[dub];"
-            f"[bgm][dub]amix=inputs=2:duration=longest:dropout_transition=0:normalize=0,alimiter=limit=0.95[mix]"
+            f"[0:a]highpass=f=35,afftdn=nr=10:nf=-38,volume={bgm_volume:.3f},apad=whole_dur={total_dur:.3f},atrim=0:{total_dur:.3f}[bgm_clean];"
+            f"[1:a]volume={dub_volume:.3f},apad=whole_dur={total_dur:.3f},atrim=0:{total_dur:.3f},asplit=2[dub_sc][dub_out];"
+            f"[bgm_clean][dub_sc]sidechaincompress=threshold=0.025:ratio=4:attack=25:release=260:makeup=1[bgm_duck];"
+            f"[bgm_duck][dub_out]amix=inputs=2:duration=longest:dropout_transition=0:normalize=0,alimiter=limit=0.95[mix]"
         )
         run_cmd([
             ffmpeg, "-y", "-threads", threads, "-i", bgm_path, "-i", dub_track,
@@ -2124,14 +2128,16 @@ def export_internal(cfg: dict) -> dict:
     v_fc, v_out_label = _build_video_filtergraph(cfg, meta, srt_path, work_dir, extra_inputs)
 
     if v_fc:
-        cmd = [ffmpeg, "-y", "-threads", threads, "-i", input_path, "-i", final_audio]
+        cmd = [ffmpeg, "-y", "-threads", threads, "-fflags", "+genpts", "-i", input_path, "-i", final_audio]
         for ex in extra_inputs:
             cmd += ex
         cmd += [
             "-filter_complex", v_fc,
             "-map", v_out_label, "-map", "1:a:0",
             "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
-            "-c:a", "aac", "-b:a", "192k",
+            "-c:a", "aac", "-b:a", "192k", "-ar", "44100", "-ac", "2",
+            "-avoid_negative_ts", "make_zero",
+            "-max_muxing_queue_size", "4096",
             "-movflags", "+faststart",
             "-t", f"{total_dur:.3f}",
             tmp_out,
@@ -2140,11 +2146,14 @@ def export_internal(cfg: dict) -> dict:
     else:
         run_cmd([
             ffmpeg, "-y", "-threads", threads,
+            "-fflags", "+genpts",
             "-i", input_path,
             "-i", final_audio,
             "-map", "0:v:0", "-map", "1:a:0",
             "-c:v", "copy",
-            "-c:a", "aac", "-b:a", "192k",
+            "-c:a", "aac", "-b:a", "192k", "-ar", "44100", "-ac", "2",
+            "-avoid_negative_ts", "make_zero",
+            "-max_muxing_queue_size", "4096",
             "-movflags", "+faststart",
             "-t", f"{total_dur:.3f}",
             tmp_out,
@@ -2500,6 +2509,187 @@ def cmd_test_gemini_key(cfg: dict):
     emit("result", data={"ok": False, "status": st, "httpCode": last_code, "message": last_err})
 
 
+def _escape_concat_path(p: str) -> str:
+    return os.path.abspath(p).replace("\\", "/").replace("'", "'\\''")
+
+
+def cmd_merge_videos(cfg: dict):
+    """
+    Merge 1 to 3,000+ videos from a folder into one complete full movie.
+    Supports:
+      - 'fast': Instant lossless stream-copy concat (auto-falls back to 'safe' if codecs differ)
+      - 'safe': Auto-normalizes every clip to uniform H.264/AAC so mixed-format folders never fail
+    """
+    ffmpeg = cfg["ffmpeg"]
+    ffprobe = cfg["ffprobe"]
+    input_paths = [p for p in (cfg.get("inputPaths") or []) if p and os.path.exists(p)]
+    output_path = cfg["outputPath"]
+    work_dir = Path(cfg["workDir"])
+    work_dir.mkdir(parents=True, exist_ok=True)
+    mode = str(cfg.get("mode") or "fast")
+    threads = str(safe_cpu_threads())
+
+    if len(input_paths) < 2:
+        raise RuntimeError("Please select a folder with at least 2 videos to merge.")
+
+    os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
+    tmp_out = str(Path(output_path).with_suffix(".tmp.mp4"))
+
+    def run_fast_concat(paths_list: list):
+        list_file = work_dir / "concat_list.txt"
+        with open(list_file, "w", encoding="utf-8") as f:
+            for p in paths_list:
+                f.write(f"file '{_escape_concat_path(p)}'\n")
+        run_cmd([
+            ffmpeg, "-y", "-threads", threads,
+            "-f", "concat", "-safe", "0",
+            "-fflags", "+genpts",
+            "-i", str(list_file),
+            "-c", "copy",
+            "-avoid_negative_ts", "make_zero",
+            "-max_muxing_queue_size", "4096",
+            "-movflags", "+faststart",
+            tmp_out,
+        ])
+
+    try:
+        if mode == "fast":
+            emit("progress", stage="merge", percent=20, message=f"Fast-merging {len(input_paths)} videos (lossless stream copy)...")
+            try:
+                run_fast_concat(input_paths)
+            except Exception as e:
+                emit("log", message=f"Fast concat note ({str(e)[:120]}) — switching to Safe Normalize mode...")
+                mode = "safe"
+
+        if mode == "safe":
+            # Probe first video for target resolution (even dims)
+            first_meta = probe_media(ffprobe, input_paths[0])
+            tw = max(640, (int(first_meta.get("width") or 1280) // 2) * 2)
+            th = max(360, (int(first_meta.get("height") or 720) // 2) * 2)
+            norm_dir = work_dir / "norm_clips"
+            norm_dir.mkdir(parents=True, exist_ok=True)
+            norm_paths = []
+            total = len(input_paths)
+            for idx, p in enumerate(input_paths, start=1):
+                pct = 5 + int((idx / total) * 80)
+                emit("progress", stage="merge", percent=pct, message=f"Normalizing episode {idx}/{total} ({os.path.basename(p)})...")
+                np_out = str(norm_dir / f"ep_{idx:05d}.ts")
+                vf = f"scale={tw}:{th}:force_original_aspect_ratio=decrease,pad={tw}:{th}:(ow-iw)/2:(oh-ih)/2,setsar=1"
+                run_cmd([
+                    ffmpeg, "-y", "-threads", threads,
+                    "-fflags", "+genpts", "-i", p,
+                    "-vf", vf, "-r", "30",
+                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p",
+                    "-c:a", "aac", "-b:a", "160k", "-ar", "44100", "-ac", "2",
+                    "-f", "mpegts",
+                    np_out,
+                ])
+                norm_paths.append(np_out)
+
+            emit("progress", stage="merge", percent=90, message=f"Joining all {total} normalized episodes into full movie...")
+            run_fast_concat(norm_paths)
+
+        out_meta = probe_media(ffprobe, tmp_out)
+        if not out_meta.get("hasVideo") or out_meta.get("size", 0) < 4096:
+            raise RuntimeError("Merged video verification failed.")
+
+        os.replace(tmp_out, output_path)
+        emit("progress", stage="merge", percent=100, message=f"Merged {len(input_paths)} videos successfully!")
+        emit("result", data={
+            "outputPath": output_path,
+            "count": len(input_paths),
+            "duration": out_meta.get("duration", 0),
+            "size": out_meta.get("size", 0),
+            "modeUsed": mode,
+        })
+    finally:
+        if work_dir.exists():
+            shutil.rmtree(work_dir, ignore_errors=True)
+
+
+def cmd_split_video(cfg: dict):
+    """
+    Split a long video (1h, 2h, 5h+) into custom parts by duration (minutes/seconds) OR by exact part count.
+    """
+    ffmpeg = cfg["ffmpeg"]
+    ffprobe = cfg["ffprobe"]
+    input_path = cfg["inputPath"]
+    output_dir = cfg["outputDir"]
+    split_mode = str(cfg.get("splitMode") or "duration")  # 'duration' | 'parts'
+    accurate = bool(cfg.get("accurate", False))
+    threads = str(safe_cpu_threads())
+
+    if not input_path or not os.path.exists(input_path):
+        raise RuntimeError("Input video file not found.")
+
+    meta = probe_media(ffprobe, input_path)
+    total_dur = float(meta.get("duration") or 0.0)
+    if total_dur <= 1.0:
+        raise RuntimeError("Could not read valid video duration.")
+
+    if split_mode == "parts":
+        n_parts = max(2, int(cfg.get("numParts") or 2))
+        part_dur = total_dur / float(n_parts)
+    else:
+        part_min = max(0.0, float(cfg.get("partMinutes") or 0))
+        part_sec = max(0.0, float(cfg.get("partSeconds") or 0))
+        part_dur = part_min * 60.0 + part_sec
+        if part_dur < 5.0:
+            raise RuntimeError("Each split part must be at least 5 seconds long.")
+        n_parts = max(1, int((total_dur + part_dur - 0.01) // part_dur))
+
+    os.makedirs(output_dir, exist_ok=True)
+    stem = Path(input_path).stem
+    out_files = []
+
+    for idx in range(n_parts):
+        start_sec = idx * part_dur
+        if start_sec >= total_dur - 0.5:
+            break
+        seg_dur = min(part_dur, total_dur - start_sec)
+        part_num = idx + 1
+        out_file = str(Path(output_dir) / f"{stem}_Part_{part_num:03d}.mp4")
+        tmp_out = str(Path(output_dir) / f"{stem}_Part_{part_num:03d}.tmp.mp4")
+
+        pct = int((idx / max(n_parts, 1)) * 95)
+        emit("progress", stage="split", percent=pct, message=f"Splitting Part {part_num}/{n_parts} ({start_sec/60:.1f}m)...")
+
+        if accurate:
+            run_cmd([
+                ffmpeg, "-y", "-threads", threads,
+                "-ss", f"{start_sec:.3f}",
+                "-i", input_path,
+                "-t", f"{seg_dur:.3f}",
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
+                "-c:a", "aac", "-b:a", "192k", "-ar", "44100", "-ac", "2",
+                "-avoid_negative_ts", "make_zero",
+                "-movflags", "+faststart",
+                tmp_out,
+            ])
+        else:
+            run_cmd([
+                ffmpeg, "-y", "-threads", threads,
+                "-ss", f"{start_sec:.3f}",
+                "-i", input_path,
+                "-t", f"{seg_dur:.3f}",
+                "-c", "copy",
+                "-avoid_negative_ts", "make_zero",
+                "-movflags", "+faststart",
+                tmp_out,
+            ])
+
+        os.replace(tmp_out, out_file)
+        out_files.append(out_file)
+
+    emit("progress", stage="split", percent=100, message=f"Split complete: {len(out_files)} part(s) saved!")
+    emit("result", data={
+        "outputDir": output_dir,
+        "partsCount": len(out_files),
+        "files": out_files,
+        "totalDuration": total_dur,
+    })
+
+
 def main():
     set_low_priority()
     parser = argparse.ArgumentParser()
@@ -2523,6 +2713,8 @@ def main():
             "dub_episode": cmd_dub_episode,
             "generate_poster": cmd_generate_poster,
             "test_gemini_key": cmd_test_gemini_key,
+            "merge_videos": cmd_merge_videos,
+            "split_video": cmd_split_video,
         }
         fn = handlers.get(args.command)
         if not fn:
