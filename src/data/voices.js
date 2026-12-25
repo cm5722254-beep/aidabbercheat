@@ -1,5 +1,5 @@
 export const TARGET_LANGUAGES = [
-  { code: 'km', label: 'Khmer (ខ្មែរ)', defaultVoice: 'auto:km-KH' },
+  { code: 'km', label: 'Khmer (ខ្មែរ)', defaultVoice: 'auto:voxcpm2-cast' },
   { code: 'en', label: 'English', defaultVoice: 'auto:en-US' },
   { code: 'vi', label: 'Vietnamese (Tiếng Việt)', defaultVoice: 'vi-VN-NamMinhNeural' },
   { code: 'zh-CN', label: 'Chinese (中文)', defaultVoice: 'zh-CN-YunxiNeural' },
@@ -9,13 +9,28 @@ export const TARGET_LANGUAGES = [
 ];
 
 export const VOICE_CATALOG = [
-  // Auto Dual-Voice (Male + Female Speaker Detection)
+  // Curated 6-Voice Donghua / Chinese Anime Master Cast (4 Male + 2 Female — exact role lock!)
+  { id: 'auto:donghua-cast', name: 'Auto Cast ដុងហ័រ / Anime (6 សំឡេងពិសេស: តួឯកប្រុស + ព្រះតេជគុណ + អ្នកនិទានរឿង + សិស្សប្អូន + ព្រះនាងធំ + មិត្តស្រី)', lang: 'km', langLabel: 'Donghua Cast 6×', gender: 'Curated 6-Voice Cast', engine: 'Donghua VoxCPM2 Prompt-Clone', sample: 'សួស្តី! ប្រព័ន្ធប្រើសំឡេងដុងហ័រពិសេស ៦ តួអង្គតាមមុខតួអង្គផ្ទាល់៖ តួឯកប្រុស, ព្រះតេជគុណ, អ្នកនិទានរឿង, សិស្សប្អូន, ព្រះនាងធំ-ទេពធីតាធំ និង មិត្តភក្តិតួស្រី!' },
+  // Cross-Lingual Zero-Shot Original Actor Voice Cloning (Original Actor Tone -> Speaks Khmer!)
+  { id: 'auto:clone-original', name: 'Clone សំឡេងតួអង្គដើមផ្ទាល់ (Original Actor → ខ្មែរ)', lang: 'km', langLabel: 'Original Actor Clone', gender: 'Exact Original Actors', engine: 'VoxCPM2 Zero-Shot', sample: 'សួស្តី! ប្រព័ន្ធនឹងកាត់យកសំឡេងតួអង្គដើមក្នុងរឿងផ្ទាល់ ហើយ Clone ឱ្យតួអង្គនីមួយៗនិយាយភាសាខ្មែរ ដោយរក្សាទឹកដមសំឡេងដើម ១០០%!' },
+  // Auto Multi-Character Unique Voice Clone Cast (No duplicate voices per character!)
+  { id: 'auto:voxcpm2-cast', name: 'Auto Cast 33 Voice Clone (មួយតួអង្គមួយសំឡេង មិនជាន់គ្នា)', lang: 'km', langLabel: 'Auto Cast 33×', gender: 'Unique Per Character', engine: 'VoxCPM2 / Fast CPU Auto', sample: 'សួស្តី! ប្រព័ន្ធនឹងចាប់តួអង្គនីមួយៗក្នុងសាច់រឿង ហើយដាក់សំឡេង Clone ខុសៗគ្នា មួយតួអង្គមួយសំឡេង មិនឱ្យជាន់គ្នាឡើយ។' },
+  { id: 'auto:km-KH-drama', name: 'Auto 9 តួអង្គរឿងភាគ (Multi-Character Cast AI)', lang: 'km', langLabel: 'Khmer Auto 9×', gender: 'All Characters', engine: 'Cloud Multi-Cast AI', sample: 'សួស្តី! ប្រព័ន្ធនឹងបែងចែកសំឡេងតួឯក លោកប្រធាន លោកតា លោកយាយ និងក្មេងតូចដោយស្វ័យប្រវត្តិ។' },
   { id: 'auto:km-KH', name: 'Auto ប្រុស/ស្រី (ពិសិដ្ឋ + ស្រីមុំ)', lang: 'km', langLabel: 'Khmer Auto', gender: 'Male & Female', engine: 'Auto Gender AI', sample: 'សួស្តី! ប្រព័ន្ធនឹងចាប់សំឡេងតួប្រុសដាក់ពិសិដ្ឋ និងតួស្រីដាក់ស្រីមុំដោយស្វ័យប្រវត្តិ។' },
   { id: 'auto:en-US', name: 'Auto Male/Female (Andrew + Aria)', lang: 'en', langLabel: 'English Auto', gender: 'Male & Female', engine: 'Auto Gender AI', sample: 'Hello! The system automatically matches male and female voices.' },
 
-  // Khmer (Free Edge TTS)
-  { id: 'km-KH-PisethNeural', name: 'Piseth (ពិសិដ្ឋ)', lang: 'km', langLabel: 'Khmer', gender: 'Male', engine: 'Edge TTS (Free)', sample: 'សួស្តី! នេះគឺជាសំឡេងបញ្ចូលវីដេអូភាសាខ្មែរពី AI Dubber Studio។' },
-  { id: 'km-KH-SreymomNeural', name: 'Sreymom (ស្រីមុំ)', lang: 'km', langLabel: 'Khmer', gender: 'Female', engine: 'Edge TTS (Free)', sample: 'សួស្តី! នេះគឺជាសំឡេងបញ្ចូលវីដេអូភាសាខ្មែរពី AI Dubber Studio។' },
+  // Khmer (Free Edge TTS — Standard & Drama Character Voices)
+  { id: 'km-KH-PisethNeural', name: 'Piseth (ពិសិដ្ឋ - ស្តង់ដារ)', lang: 'km', langLabel: 'Khmer', gender: 'Male', engine: 'Edge TTS (Online)', sample: 'សួស្តី! នេះគឺជាសំឡេងបញ្ចូលវីដេអូភាសាខ្មែរពី AI Dubber Studio។' },
+  { id: 'km-KH-SreymomNeural', name: 'Sreymom (ស្រីមុំ - ស្តង់ដារ)', lang: 'km', langLabel: 'Khmer', gender: 'Female', engine: 'Edge TTS (Online)', sample: 'សួស្តី! នេះគឺជាសំឡេងបញ្ចូលវីដេអូភាសាខ្មែរពី AI Dubber Studio។' },
+  { id: 'char:km_hero_male', name: 'តួឯកប្រុស (Drama Hero)', lang: 'km', langLabel: 'Khmer Drama', gender: 'Male', engine: 'Studio Character AI', sample: 'កុំភ័យអី! មានបងនៅទីនេះហើយ គ្មានអ្នកណាហ៊ានធ្វើបាបអូនទេ។' },
+  { id: 'char:km_heroine_female', name: 'តួឯកស្រី (Drama Heroine)', lang: 'km', langLabel: 'Khmer Drama', gender: 'Female', engine: 'Studio Character AI', sample: 'បងពិតជាមកជួយអូនមែនឬ? អូនស្មានតែបងភ្លេចអូនហើយតើ!' },
+  { id: 'char:km_boss_deep', name: 'លោកប្រធាន / តួធំ (Deep Boss)', lang: 'km', langLabel: 'Khmer Drama', gender: 'Male', engine: 'Studio Character AI', sample: 'រឿងនេះខ្ញុំជាអ្នកសម្រេចចិត្ត កុំឱ្យមានកំហុសឱ្យសោះ។' },
+  { id: 'char:km_narrator', name: 'អ្នកនិទានរឿង (Storyteller)', lang: 'km', langLabel: 'Khmer Drama', gender: 'Male', engine: 'Studio Character AI', sample: 'កាលពីដប់ឆ្នាំមុន រឿងរ៉ាវដ៏អាថ៌កំបាំងមួយបានចាប់ផ្តើមឡើង។' },
+  { id: 'char:km_young_prince', name: 'តួប្រុសក្មេង / ព្រះអង្គម្ចាស់', lang: 'km', langLabel: 'Khmer Drama', gender: 'Male', engine: 'Studio Character AI', sample: 'ហេ! ចាំខ្ញុំផង ខ្ញុំក៏ចង់ទៅជាមួយដែរ!' },
+  { id: 'char:km_sweet_girl', name: 'ក្មេងស្រីផ្អែមល្ហែម / ប្អូនស្រី', lang: 'km', langLabel: 'Khmer Drama', gender: 'Female', engine: 'Studio Character AI', sample: 'បងប្រុស! ថ្ងៃនេះបងទិញអ្វីមកផ្ញើប្អូនដែរអត់?' },
+  { id: 'char:km_elder_male', name: 'លោកតា / ឪពុកចាស់ (Elder Male)', lang: 'km', langLabel: 'Khmer Drama', gender: 'Male', engine: 'Studio Character AI', sample: 'កូនអើយ ធ្វើអ្វីក៏ត្រូវគិតឱ្យបានវែងឆ្ងាយផងណា។' },
+  { id: 'char:km_elder_female', name: 'លោកយាយ / ម្តាយចាស់ (Elder Female)', lang: 'km', langLabel: 'Khmer Drama', gender: 'Female', engine: 'Studio Character AI', sample: 'ចៅសម្លាញ់ ម៉េចមិនទាន់សម្រាកទៀត យប់ជ្រៅហើយណា។' },
+  { id: 'char:km_child', name: 'ក្មេងតូច (Child Voice)', lang: 'km', langLabel: 'Khmer Drama', gender: 'Female', engine: 'Studio Character AI', sample: 'ម៉ាក់ៗ មើលនោះហ្ន៎ ស្អាតណាស់!' },
 
   // English (Free Edge TTS)
   { id: 'en-US-AndrewNeural', name: 'Andrew (Warm Male)', lang: 'en', langLabel: 'English', gender: 'Male', engine: 'Edge TTS (Free)', sample: 'Hello! Welcome to AI Dubber Studio. Your video dubbing is ready.' },

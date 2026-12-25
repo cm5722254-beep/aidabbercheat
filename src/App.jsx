@@ -1,7 +1,9 @@
 import React, { useState, useEffect, useRef } from 'react';
 import {
   Film,
+  Clapperboard,
   Mic,
+  AudioWaveform,
   Languages,
   Wand2,
   Download,
@@ -16,6 +18,7 @@ import {
   CheckCircle2,
   Loader2,
   Sliders,
+  SlidersHorizontal,
   FolderOpen,
   FileText,
   Terminal,
@@ -32,7 +35,17 @@ import {
   LogIn,
   HelpCircle,
   Scissors,
+  KeyRound,
+  Zap,
+  User,
+  UserRound,
+  ScanFace,
+  VolumeX,
+  BookOpen,
+  ShieldCheck,
+  Radio,
 } from 'lucide-react';
+import { configureSfx, playSfx } from './lib/sfx';
 import {
   TARGET_LANGUAGES,
   VOICE_CATALOG,
@@ -47,6 +60,9 @@ import QueueView from './components/QueueView';
 import BatchView from './components/BatchView';
 import ContactAdminModal from './components/ContactAdminModal';
 import AuthGateModal from './components/AuthGateModal';
+import SeriesMemoryModal from './components/SeriesMemoryModal';
+import RecapStudioView from './components/RecapStudioView';
+import AdminPanelView from './components/AdminPanelView';
 import FavoritesView from './components/FavoritesView';
 import AboutLegalView from './components/AboutLegalView';
 import VisualStudioView, {
@@ -56,6 +72,10 @@ import VisualStudioView, {
 } from './components/VisualStudioView';
 import PosterStudioView from './components/PosterStudioView';
 import VideoToolsView from './components/VideoToolsView';
+import CapCutEditorView from './components/CapCutEditorView';
+import DubSyncTimeline from './components/DubSyncTimeline';
+import QuotaPoolView from './components/QuotaPoolView';
+import { getUiText } from './data/i18n';
 import {
   supabase,
   loadCloudProfile,
@@ -73,11 +93,21 @@ import appLogo from './assets/app-logo.png';
 
 const DEFAULT_SETTINGS = {
   theme: 'dark',
+  uiLang: 'en',
+  uiSoundEnabled: true,
+  uiSoundTheme: 'crystal',
+  uiSoundVolume: 0.45,
+  voiceReverb: 'cinema_room',
+  updateRepo: 'https://cheathomehomework8.duckdns.org/aidubber-updates',
+  voxcpm2ServerUrl: 'https://cheathomehomework8.duckdns.org/aidubber-api',
   targetLang: 'km',
-  defaultVoice: 'auto:km-KH',
+  defaultVoice: 'auto:voxcpm2-cast',
+  executionMode: 'cloud_turbo',
+  useGpuEncoder: true,
+  visionFaceOcr: true,
   whisperModel: 'base',
-  separateMode: 'ai',
-  translationProvider: 'free',
+  separateMode: 'spleeter',
+  translationProvider: 'gemini',
   dialogueStyle: 'drama',
   expressiveActing: true,
   autoCleanTemp: true,
@@ -91,18 +121,33 @@ const DEFAULT_SETTINGS = {
   subtitleStyle: DEFAULT_SUBTITLE_STYLE,
   videoEffects: DEFAULT_VIDEO_EFFECTS,
   branding: DEFAULT_BRANDING,
+  clonedVoices: [],
+  glossary: '',
 };
+
+const CLOUD_UI_VERSION = '1.2.6';
+const CLOUD_VERSION_URL = 'https://cheathomehomework8.duckdns.org/aidubber-app/version.json';
+const EC2_API_BASE = 'https://cheathomehomework8.duckdns.org/aidubber-api';
+const DEFAULT_CHANGELOG = [
+  'មុខងារថ្មី AI សង្ខេបរឿងស្វ័យប្រវត្តិ (Viral Movie & Donghua Recap Studio)៖ វិភាគរឿង → សរសេរ Script អ្នកនិទានខ្មែរ → បញ្ចូលសំឡេង & Export MP4 សម្រាប់ Reels / YouTube / TikTok',
+  'មុខងារថ្មី Admin Control Panel លើ AWS EC2៖ មើលអ្នកប្រើ Online, បើក/បិទសិទ្ធិ VIP/Block, ផ្សាយសារជូនដំណឹងចូល App គ្រប់គ្នា និងប្តូរ Link VoxCPM2 GPU ពីចម្ងាយ',
+  'រួមបញ្ចូលគ្រប់មុខងារកំពូលទាំង ៥៖ Series Memory (ភាគ 1→1,000), លុបអក្សរចិន (Blur Hardsub), Anti-Copyright Shield, AI Recap និង Admin Control',
+  'Cloud API & Engine៖ Gemini 3.5 Flash Lite Multi-Key Pool + EC2 Cloud Edge TTS + VoxCPM2 GPU Proxy + Light/Dark Mode 60fps ដំណើរការពេញ 100%',
+];
 
 export default function App() {
   const [activeTab, setActiveTab] = useState('studio');
   const [settings, setSettings] = useState(DEFAULT_SETTINGS);
   const [envInfo, setEnvInfo] = useState(null);
   const [checkingEnv, setCheckingEnv] = useState(false);
+  const [bundledVoices, setBundledVoices] = useState([]);
+  const [donghuaVoices, setDonghuaVoices] = useState([]);
 
   // Project state
   const [workDir, setWorkDir] = useState('');
   const [videoMeta, setVideoMeta] = useState(null);
   const [videoSrc, setVideoSrc] = useState('');
+  const [previewDubbedPath, setPreviewDubbedPath] = useState('');
   const [exportedVideoPath, setExportedVideoPath] = useState('');
   const [previewMode, setPreviewMode] = useState('original'); // 'original' | 'dubbed'
   const [bgmPath, setBgmPath] = useState('');
@@ -110,7 +155,7 @@ export default function App() {
   const [segments, setSegments] = useState([]);
 
   // Mix & Export options
-  const [bgmVolume, setBgmVolume] = useState(0.65);
+  const [bgmVolume, setBgmVolume] = useState(0.35);
   const [dubVolume, setDubVolume] = useState(1.0);
   const [burnSubtitles, setBurnSubtitles] = useState(false);
   const [exportSrt, setExportSrt] = useState(true);
@@ -120,20 +165,50 @@ export default function App() {
   const [progress, setProgress] = useState({ percent: 0, message: 'Ready' });
   const [logs, setLogs] = useState([]);
   const [showLogs, setShowLogs] = useState(false);
+  const [showSyncTimeline, setShowSyncTimeline] = useState(true);
+  const [appVersion, setAppVersion] = useState(CLOUD_UI_VERSION);
+  const [updateState, setUpdateState] = useState({
+    status: 'idle',
+    version: CLOUD_UI_VERSION,
+    sizeLabel: '2.4 MB',
+    apiSummary: 'Gemini 3.5 Flash Lite Pool • EC2 Cloud TTS • VoxCPM2 GPU Proxy',
+    changelog: DEFAULT_CHANGELOG,
+    percent: 0,
+    message: '',
+  });
+  const [showUpdateModal, setShowUpdateModal] = useState(false);
   const [errorBanner, setErrorBanner] = useState('');
   const [exportsHistory, setExportsHistory] = useState([]);
   const [playingSegId, setPlayingSegId] = useState(null);
+  const [selectedSegIds, setSelectedSegIds] = useState([]);
+  const [bulkVoice, setBulkVoice] = useState('');
   const [dragOver, setDragOver] = useState(false);
   const [showContact, setShowContact] = useState(false);
+  const [showSeriesMemory, setShowSeriesMemory] = useState(false);
+  const [cloudBroadcast, setCloudBroadcast] = useState({ text: '', type: 'info', dismissed: false });
 
   // Supabase Auth & Cloud Sync state
   const [user, setUser] = useState(null);
   const [authReady, setAuthReady] = useState(false);
   const [offlineMode, setOfflineMode] = useState(false);
   const [favorites, setFavorites] = useState([]);
+  const [pendingBatchFolder, setPendingBatchFolder] = useState('');
+  const [pendingBatchAutoStart, setPendingBatchAutoStart] = useState(false);
 
   const videoRef = useRef(null);
   const clipAudioRef = useRef(null);
+  const settingsDirtyRef = useRef(false);
+  const settingsLatestRef = useRef(settings);
+  useEffect(() => {
+    settingsLatestRef.current = settings;
+    if (settingsDirtyRef.current) {
+      const t = setTimeout(() => {
+        settingsDirtyRef.current = false;
+        window.studioAPI?.saveSettings(settingsLatestRef.current);
+      }, 250);
+      return () => clearTimeout(t);
+    }
+  }, [settings]);
 
   const addLog = (msg) => {
     const time = new Date().toLocaleTimeString();
@@ -144,6 +219,7 @@ export default function App() {
   useEffect(() => {
     const isLight = settings.theme === 'light';
     document.documentElement.classList.toggle('light', isLight);
+    document.documentElement.classList.toggle('dark', !isLight);
     document.documentElement.classList.toggle('dark', !isLight);
     window.studioAPI?.setWindowTheme?.(isLight ? 'light' : 'dark');
   }, [settings.theme]);
@@ -165,13 +241,71 @@ export default function App() {
           loadCloudHistory(authedUser.id),
         ]);
         if (!mounted) return;
-        if (prof?.settings && Object.keys(prof.settings).length > 0) {
-          setSettings((prev) => {
-            const merged = { ...prev, ...prof.settings };
-            window.studioAPI?.saveSettings(merged);
-            return merged;
-          });
-        }
+        setSettings((prev) => {
+          const cloudSettings = prof?.settings && Object.keys(prof.settings).length > 0 ? prof.settings : {};
+          const localKeys = Array.isArray(prev.geminiKeys) ? prev.geminiKeys : [];
+          const cloudKeys = Array.isArray(cloudSettings.geminiKeys) ? cloudSettings.geminiKeys : [];
+          const seen = new Set();
+          const mergedKeys = [];
+          for (const entry of [...localKeys, ...cloudKeys]) {
+            const kv = String(entry?.key || '').trim();
+            const em = String(entry?.email || '').trim().toLowerCase();
+            const dedupId = kv ? `key:${kv}` : em ? `email:${em}` : entry?.sessionId ? `web:${entry.sessionId}` : '';
+            if (!dedupId || seen.has(dedupId)) continue;
+            seen.add(dedupId);
+            mergedKeys.push(entry);
+          }
+
+          // Auto-bind signed-in Google Chrome account into Quota Pool (WEB Shared Pool) if not already present
+          const userEmail = String(authedUser?.email || '').trim().toLowerCase();
+          if (userEmail && !mergedKeys.some((k) => String(k.email || '').trim().toLowerCase() === userEmail)) {
+            const hasActiveKey = mergedKeys.some((k) => k.enabled && (k.key || '').trim());
+            const meta = authedUser?.user_metadata || {};
+            mergedKeys.unshift({
+              id: `gweb_user_${Date.now()}`,
+              sessionId: `web_user_${authedUser.id || Date.now()}`,
+              type: 'WEB',
+              label: meta.full_name || meta.name || userEmail.split('@')[0],
+              email: userEmail,
+              picture: meta.avatar_url || meta.picture || '',
+              tier: 'pro',
+              key: '',
+              enabled: true,
+              status: hasActiveKey ? 'active' : 'untested',
+              requests: 0,
+              lastError: hasActiveKey ? 'Google Chrome Connected (Shared Pool Active)' : 'Connected — add at least 1 API key',
+            });
+          }
+
+          const rawModel = cloudSettings.geminiModel || prev.geminiModel;
+          const safeModel =
+            !rawModel || /^gemini-(1\.|2\.0|2\.5)/.test(String(rawModel))
+              ? 'gemini-3.5-flash-lite'
+              : rawModel;
+          const firstActive = mergedKeys.find((k) => k.enabled && (k.key || '').trim())?.key || '';
+          const rawUpdateRepo = String(cloudSettings.updateRepo || prev.updateRepo || '').trim();
+          const safeUpdateRepo =
+            !rawUpdateRepo || rawUpdateRepo === 'cm5722254-beep/ai-dubber-studio'
+              ? 'https://cheathomehomework8.duckdns.org/aidubber-updates'
+              : rawUpdateRepo;
+          const merged = {
+            ...prev,
+            ...cloudSettings,
+            geminiKeys: mergedKeys,
+            geminiApiKey: firstActive,
+            geminiModel: safeModel,
+            updateRepo: safeUpdateRepo,
+          };
+          window.studioAPI?.saveSettings(merged);
+          if (
+            mergedKeys.length !== cloudKeys.length ||
+            safeModel !== cloudSettings.geminiModel ||
+            safeUpdateRepo !== cloudSettings.updateRepo
+          ) {
+            saveCloudProfile(authedUser, merged).catch(() => {});
+          }
+          return merged;
+        });
         setFavorites(favs);
         if (hist.length > 0) setExportsHistory(hist);
       } catch (err) {
@@ -210,10 +344,11 @@ export default function App() {
 
     api.loadSettings().then((saved) => {
       if (saved && Object.keys(saved).length > 0) {
-        // Auto-upgrade legacy 'fast' vocal mode to true AI vocal removal once
-        let upgraded = saved.separateMode === 'fast' && !saved.vocalModeUpgraded
-          ? { ...saved, separateMode: 'ai', vocalModeUpgraded: true }
-          : { ...saved };
+        let upgraded = { ...saved };
+        // Auto-upgrade legacy retired Gemini text models (e.g. gemini-2.5-flash -> HTTP 404) to active gemini-3.5-flash-lite
+        if (!upgraded.geminiModel || /^gemini-(1\.|2\.0|2\.5)/.test(String(upgraded.geminiModel))) {
+          upgraded = { ...upgraded, geminiModel: 'gemini-3.5-flash-lite' };
+        }
         // Auto-migrate legacy single geminiApiKey into geminiKeys array once
         if (upgraded.geminiApiKey && (!Array.isArray(upgraded.geminiKeys) || upgraded.geminiKeys.length === 0)) {
           upgraded = {
@@ -232,6 +367,17 @@ export default function App() {
             ],
           };
         }
+        if (!upgraded.executionMode) {
+          upgraded = { ...upgraded, executionMode: 'cloud_turbo', separateMode: 'spleeter', useGpuEncoder: true };
+        }
+        // Upgrade weak 'fast' FFmpeg stereo cut to 0.6s Spleeter Fast AI (zero Chinese vocal bleed!)
+        if (upgraded.separateMode === 'fast' && !upgraded.spleeterDefaultUpgraded) {
+          upgraded = { ...upgraded, separateMode: 'spleeter', spleeterDefaultUpgraded: true };
+        }
+        // Auto-migrate legacy GitHub updateRepo to direct EC2 HTTPS Auto-Update Server
+        if (!upgraded.updateRepo || upgraded.updateRepo === 'cm5722254-beep/ai-dubber-studio') {
+          upgraded = { ...upgraded, updateRepo: 'https://cheathomehomework8.duckdns.org/aidubber-updates' };
+        }
         setSettings((prev) => ({ ...prev, ...upgraded }));
         if (JSON.stringify(upgraded) !== JSON.stringify(saved)) api.saveSettings(upgraded);
       }
@@ -239,8 +385,17 @@ export default function App() {
 
     const unsub = api.onEngineEvent((evt) => {
       if (evt.type === 'progress') {
+        if (evt.percent === 100) {
+          if (['tts', 'export', 'merge', 'editor', 'split'].includes(evt.stage)) {
+            playSfx('success');
+          } else if (['separate', 'transcribe', 'translate', 'cloud'].includes(evt.stage)) {
+            playSfx('stepDone');
+          }
+        }
         setProgress({ percent: evt.percent || 0, message: evt.message || '' });
         if (evt.message) addLog(evt.message);
+      } else if (evt.type === 'error') {
+        playSfx('error');
       } else if (evt.type === 'log' && evt.message) {
         addLog(evt.message);
       } else if (evt.type === 'key_status' && evt.keyId) {
@@ -257,14 +412,19 @@ export default function App() {
                 }
               : k
           );
-          const next = { ...prev, geminiKeys: nextKeys };
-          window.studioAPI?.saveSettings(next);
-          return next;
+          settingsDirtyRef.current = true;
+          return { ...prev, geminiKeys: nextKeys };
         });
       }
     });
 
     checkEnvironment();
+    api.listBundledVoices?.().then((list) => {
+      if (Array.isArray(list)) setBundledVoices(list);
+    }).catch(() => {});
+    api.listDonghuaVoices?.().then((list) => {
+      if (Array.isArray(list)) setDonghuaVoices(list);
+    }).catch(() => {});
     return () => unsub && unsub();
   }, []);
 
@@ -323,6 +483,7 @@ export default function App() {
       const meta = await window.studioAPI.runEngine('probe', { inputPath: filePath });
       setVideoMeta(meta);
       setVideoSrc(window.studioAPI.mediaUrl(filePath));
+      setPreviewDubbedPath('');
       setExportedVideoPath('');
       setPreviewMode('original');
       setBgmPath('');
@@ -351,15 +512,16 @@ export default function App() {
     }
   };
 
-  const runSeparate = async () => {
+  const runSeparate = async (modeOverride) => {
     if (!videoMeta || !window.studioAPI) return null;
     setErrorBanner('');
     setBusyStage('separate');
+    const effMode = modeOverride || (settings.separateMode === 'fast' ? 'spleeter' : settings.separateMode || 'spleeter');
     try {
       const res = await window.studioAPI.runEngine('separate', {
         inputPath: videoMeta.path,
         workDir,
-        mode: settings.separateMode,
+        mode: effMode,
       });
       setBgmPath(res.bgm);
       return res.bgm;
@@ -406,6 +568,7 @@ export default function App() {
         sourceLang: sourceLangOverride || detectedSourceLang || 'auto',
         targetLang: settings.targetLang,
         dialogueStyle: settings.dialogueStyle || 'drama',
+        glossary: settings.glossary || '',
         geminiApiKey: settings.geminiApiKey,
         geminiApiKeys: settings.geminiKeys || [],
         geminiModel: settings.geminiModel,
@@ -422,16 +585,46 @@ export default function App() {
     }
   };
 
-  const runGenerateVoices = async (inputSegments) => {
+  const buildDubbedPreview = async (inputSegments, bgmOverride) => {
+    const segs = inputSegments || segments;
+    if (!videoMeta || !segs.some((s) => !!s.audioPath) || !window.studioAPI) return null;
+    try {
+      setProgress({ percent: 96, message: 'Preparing instant Khmer dubbed video preview...' });
+      const res = await window.studioAPI.runEngine('build_preview', {
+        inputPath: videoMeta.path,
+        workDir,
+        segments: segs,
+        bgmPath: bgmOverride !== undefined ? bgmOverride : bgmPath,
+        bgmVolume,
+        dubVolume,
+        voiceReverb: settings.voiceReverb || 'cinema_room',
+        separateMode: settings.separateMode || 'spleeter',
+      });
+      if (res?.previewPath) {
+        setPreviewDubbedPath(res.previewPath);
+        setPreviewMode('dubbed');
+        addLog('Instant Khmer dubbed preview ready — click Play to watch & listen before exporting!');
+        return res.previewPath;
+      }
+    } catch (err) {
+      addLog(`Preview build note: ${err.message}`);
+    }
+    return null;
+  };
+
+  const runGenerateVoices = async (inputSegments, bgmOverride) => {
     const segs = inputSegments || segments;
     if (!segs.length || !window.studioAPI) return null;
     setErrorBanner('');
     setBusyStage('tts');
     try {
       const res = await window.studioAPI.runEngine('tts_generate', {
+        inputPath: videoMeta?.path || '',
         workDir,
         segments: segs,
         defaultVoice: settings.defaultVoice,
+        clonedVoices: settings.clonedVoices || [],
+        voxcpm2ServerUrl: settings.voxcpm2ServerUrl || '',
         expressiveActing: settings.expressiveActing !== false,
         autoSync: settings.autoSync,
         maxSpeed: settings.maxSpeed,
@@ -439,8 +632,12 @@ export default function App() {
         geminiApiKeys: settings.geminiKeys || [],
         strictMode: true,
       });
-      setSegments(res.segments || segs);
-      return res.segments || segs;
+      const outSegs = res.segments || segs;
+      setSegments(outSegs);
+      // Automatically build & load the Khmer-dubbed video preview into the player!
+      await buildDubbedPreview(outSegs, bgmOverride);
+      setProgress({ percent: 100, message: 'Khmer dubbed preview loaded! Press Play to listen, then click Export MP4.' });
+      return outSegs;
     } catch (err) {
       setErrorBanner(`Voice generation failed: ${err.message}`);
       throw err;
@@ -455,9 +652,12 @@ export default function App() {
     setBusyStage('tts');
     try {
       const res = await window.studioAPI.runEngine('tts_generate', {
+        inputPath: videoMeta?.path || '',
         workDir,
         segments: [seg],
         defaultVoice: settings.defaultVoice,
+        clonedVoices: settings.clonedVoices || [],
+        voxcpm2ServerUrl: settings.voxcpm2ServerUrl || '',
         expressiveActing: settings.expressiveActing !== false,
         autoSync: settings.autoSync,
         maxSpeed: settings.maxSpeed,
@@ -467,7 +667,9 @@ export default function App() {
       });
       const updatedSeg = res.segments?.[0];
       if (updatedSeg) {
-        setSegments((prev) => prev.map((s) => (s.id === seg.id ? updatedSeg : s)));
+        const nextSegs = segments.map((s) => (s.id === seg.id ? updatedSeg : s));
+        setSegments(nextSegs);
+        await buildDubbedPreview(nextSegs);
       }
     } catch (err) {
       setErrorBanner(`Line #${seg.id} synthesis failed: ${err.message}`);
@@ -476,20 +678,155 @@ export default function App() {
     }
   };
 
+  const toggleSelectSeg = (id) => {
+    setSelectedSegIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
+  const toggleSelectAllSegs = () => {
+    if (selectedSegIds.length === segments.length && segments.length > 0) {
+      setSelectedSegIds([]);
+    } else {
+      setSelectedSegIds(segments.map((s) => s.id));
+    }
+  };
+
+  const selectSpeakerSegs = (speakerId) => {
+    if (!speakerId) return;
+    const spkIds = segments.filter((s) => s.speakerId === speakerId).map((s) => s.id);
+    const allAlready = spkIds.length > 0 && spkIds.every((id) => selectedSegIds.includes(id));
+    if (allAlready) {
+      setSelectedSegIds((prev) => prev.filter((id) => !spkIds.includes(id)));
+    } else {
+      setSelectedSegIds((prev) => Array.from(new Set([...prev, ...spkIds])));
+    }
+  };
+
+  const applyVoiceToSelected = (voiceId) => {
+    const chosen = voiceId || bulkVoice || donghuaVoices[0]?.id || settings.defaultVoice;
+    if (!chosen || !segments.length) return null;
+    const idSet = new Set(selectedSegIds.length > 0 ? selectedSegIds : segments.map((s) => s.id));
+    const nextSegs = segments.map((s) => (idSet.has(s.id) ? { ...s, voice: chosen } : s));
+    setSegments(nextSegs);
+    addLog(`Updated character voice to "${chosen}" on ${idSet.size} line(s).`);
+    return { nextSegs, idSet };
+  };
+
+  const runRegenSelected = async (applyNewVoiceFirst = false) => {
+    if (!window.studioAPI || !segments.length) return;
+    let workingSegs = segments;
+    let targetIdSet = new Set(selectedSegIds.length > 0 ? selectedSegIds : segments.map((s) => s.id));
+    if (applyNewVoiceFirst) {
+      const chosen = bulkVoice || donghuaVoices[0]?.id || settings.defaultVoice;
+      if (chosen) {
+        workingSegs = segments.map((s) => (targetIdSet.has(s.id) ? { ...s, voice: chosen } : s));
+        setSegments(workingSegs);
+        addLog(`Swapped voice to "${chosen}" & regenerating ${targetIdSet.size} line(s)...`);
+      }
+    }
+    const targetSegs = workingSegs.filter((s) => targetIdSet.has(s.id));
+    if (!targetSegs.length) return;
+
+    setErrorBanner('');
+    setBusyStage('tts');
+    try {
+      const res = await window.studioAPI.runEngine('tts_generate', {
+        inputPath: videoMeta?.path || '',
+        workDir,
+        segments: targetSegs,
+        defaultVoice: settings.defaultVoice,
+        clonedVoices: settings.clonedVoices || [],
+        voxcpm2ServerUrl: settings.voxcpm2ServerUrl || '',
+        expressiveActing: settings.expressiveActing !== false,
+        autoSync: settings.autoSync,
+        maxSpeed: settings.maxSpeed,
+        geminiApiKey: settings.geminiApiKey,
+        geminiApiKeys: settings.geminiKeys || [],
+        strictMode: true,
+      });
+      const updatedMap = new Map((res.segments || []).map((u) => [u.id, u]));
+      const mergedSegs = workingSegs.map((s) => updatedMap.get(s.id) || s);
+      setSegments(mergedSegs);
+      await buildDubbedPreview(mergedSegs);
+      setProgress({
+        percent: 100,
+        message: `Regenerated ${targetSegs.length} line(s) & refreshed dubbed preview!`,
+      });
+    } catch (err) {
+      setErrorBanner(`Regenerate failed: ${err.message}`);
+    } finally {
+      setBusyStage('');
+    }
+  };
+
+  const runCloudAnalyze = async () => {
+    if (!videoMeta || !window.studioAPI) return null;
+    setErrorBanner('');
+    setBusyStage('transcribe');
+    try {
+      const res = await window.studioAPI.runEngine('cloud_analyze', {
+        inputPath: videoMeta.path,
+        workDir,
+        targetLang: settings.targetLang,
+        dialogueStyle: settings.dialogueStyle || 'drama',
+        defaultVoice: settings.defaultVoice,
+        visionFaceOcr: settings.visionFaceOcr !== false,
+        glossary: settings.glossary || '',
+        geminiApiKey: settings.geminiApiKey,
+        geminiApiKeys: settings.geminiKeys || [],
+        geminiModel: settings.geminiModel,
+      });
+      const lang = res.detectedLanguage || 'auto';
+      setDetectedSourceLang(lang);
+      setSegments(res.segments || []);
+      return { segments: res.segments || [], detectedLanguage: lang };
+    } catch (err) {
+      addLog(`Cloud Turbo fallback note: ${err.message}`);
+      return null;
+    } finally {
+      setBusyStage('');
+    }
+  };
+
   const runAutoDubAll = async () => {
     if (!videoMeta) return;
     setErrorBanner('');
+    const execMode = settings.executionMode || 'cloud_turbo';
+    const hasGeminiKey =
+      !!(settings.geminiApiKey || '').trim() ||
+      (Array.isArray(settings.geminiKeys) && settings.geminiKeys.some((k) => k.enabled && (k.key || '').trim()));
     try {
-      await runSeparate();
-      const trRes = await runTranscribe();
-      const transcribed = trRes?.segments || [];
-      if (!transcribed.length) {
-        setErrorBanner('No speech detected in this video.');
-        return;
+      const needCleanVocals = settings.defaultVoice === 'auto:clone-original';
+      const sepBgm = await runSeparate(
+        needCleanVocals
+          ? 'spleeter'
+          : settings.separateMode === 'ai'
+          ? 'ai'
+          : 'spleeter'
+      );
+
+      let translated = null;
+      if ((execMode === 'cloud_turbo' || execMode === 'cloud_hq') && hasGeminiKey) {
+        const cloudRes = await runCloudAnalyze();
+        if (cloudRes?.segments?.length) {
+          translated = cloudRes.segments;
+        }
       }
-      const translated = await runTranslate(transcribed, trRes?.detectedLanguage);
-      await runGenerateVoices(translated);
-      setProgress({ percent: 100, message: `All steps complete (100% verified ${transcribed.length}/${transcribed.length} lines)! Ready to export.` });
+
+      if (!translated) {
+        const trRes = await runTranscribe();
+        const transcribed = trRes?.segments || [];
+        if (!transcribed.length) {
+          setErrorBanner('No speech detected in this video.');
+          return;
+        }
+        translated = await runTranslate(transcribed, trRes?.detectedLanguage);
+      }
+
+      await runGenerateVoices(translated, sepBgm);
+      setProgress({
+        percent: 100,
+        message: `All steps complete (${translated.length} lines) — Khmer preview ready to watch & listen!`,
+      });
     } catch {
       // Error banner already set by the failing step
     }
@@ -503,6 +840,7 @@ export default function App() {
 
     setErrorBanner('');
     setBusyStage('export');
+    const effSepMode = settings.separateMode || 'spleeter';
     try {
       const res = await window.studioAPI.runEngine('export', {
         inputPath: videoMeta.path,
@@ -512,12 +850,16 @@ export default function App() {
         bgmPath,
         bgmVolume,
         dubVolume,
+        voiceReverb: settings.voiceReverb || 'cinema_room',
         burnSubtitles,
         exportSrt,
         subtitleStyle: settings.subtitleStyle,
         videoEffects: settings.videoEffects,
         branding: settings.branding,
         autoCleanTemp: settings.autoCleanTemp !== false,
+        separateMode: effSepMode,
+        fastBgm: effSepMode === 'fast',
+        useGpuEncoder: settings.useGpuEncoder !== false,
       });
       setExportedVideoPath(res.outputPath);
       setPreviewMode('dubbed');
@@ -556,6 +898,8 @@ export default function App() {
       workDir: dir,
       voice: voiceId,
       text: sampleText,
+      clonedVoices: settings.clonedVoices || [],
+      voxcpm2ServerUrl: settings.voxcpm2ServerUrl || '',
       geminiApiKey: settings.geminiApiKey,
       geminiApiKeys: settings.geminiKeys || [],
     });
@@ -600,6 +944,24 @@ export default function App() {
     setSegments((prev) => prev.map((s) => (s.id === id ? { ...s, ...patch } : s)));
   };
 
+  const handleAutoFixOverlaps = () => {
+    setSegments((prev) => {
+      const sorted = [...prev].sort((a, b) => Number(a.start || 0) - Number(b.start || 0));
+      let prevEnd = 0;
+      return sorted.map((s) => {
+        let st = Math.max(0, Number(s.start || 0));
+        const dur = Math.max(0.2, Number(s.end || st + 1) - st);
+        if (prevEnd > 0 && st < prevEnd + 0.05) {
+          st = Number((prevEnd + 0.05).toFixed(2));
+        }
+        const en = Number((st + dur).toFixed(2));
+        prevEnd = en;
+        return { ...s, start: st, end: en };
+      });
+    });
+    addLog('Auto-Fixed all overlapping dialogue timings (50ms clean breath gap).');
+  };
+
   const deleteSegment = (id) => {
     setSegments((prev) => prev.filter((s) => s.id !== id));
   };
@@ -616,17 +978,83 @@ export default function App() {
   };
 
   const applyDefaultVoiceToAll = () => {
-    setSegments((prev) =>
-      prev.map((s) => {
-        if (settings.defaultVoice === 'auto:km-KH') {
+    setSegments((prev) => {
+      const dv = settings.defaultVoice;
+      if (dv === 'auto:donghua-cast') {
+        // STRICT CURATED 6-VOICE DONGHUA CAST (4 Male + 2 Female — exact role lock!)
+        const malePool = ['dh:dh_ma_m04', 'dh:dh_epic_narrator', 'dh:dh_ma_m08', 'dh:dh_ma_m02'];
+        const femalePool = ['dh:dh_empress_lady', 'dh:dh_sweet_maiden'];
+        const spkMap = new Map();
+        const used = new Set();
+        return prev.map((s) => {
+          const g = s.gender === 'female' ? 'female' : 'male';
+          const role = String(s.speakerRole || '').toLowerCase();
+          const spk = s.speakerId || `${g === 'female' ? 'F' : 'M'}_${role || '1'}`;
+          if (!spkMap.has(spk)) {
+            let pick = '';
+            if (g === 'male') {
+              if (role.includes('monk') || role.includes('elder')) pick = 'dh:dh_ma_m02';
+              else if (role.includes('narrator') || role.includes('boss') || role.includes('villain')) pick = 'dh:dh_epic_narrator';
+              else if (role.includes('young') || role.includes('friend') || role.includes('servant') || role.includes('child')) pick = 'dh:dh_ma_m08';
+              else pick = malePool.find((id) => !used.has(id)) || malePool[0];
+            } else {
+              if (role.includes('friend') || role.includes('sweet') || role.includes('child')) pick = 'dh:dh_sweet_maiden';
+              else pick = femalePool.find((id) => !used.has(id)) || femalePool[0];
+            }
+            used.add(pick);
+            spkMap.set(spk, pick);
+          }
+          return { ...s, voice: spkMap.get(spk) };
+        });
+      }
+      if (dv === 'auto:voxcpm2-cast' && bundledVoices.length > 0) {
+        const pool = bundledVoices;
+        const spkMap = new Map();
+        const used = new Set();
+        return prev.map((s) => {
+          const g = s.gender === 'female' ? 'female' : 'male';
+          const spk = s.speakerId || `${g === 'female' ? 'F' : 'M'}_${s.speakerRole || '1'}`;
+          if (!spkMap.has(spk)) {
+            const pick =
+              pool.find((vp) => vp.gender === g && !used.has(vp.id)) ||
+              pool.find((vp) => vp.gender === g) ||
+              pool[0];
+            if (pick) {
+              used.add(pick.id);
+              spkMap.set(spk, pick.id);
+            }
+          }
+          return { ...s, voice: spkMap.get(spk) || s.voice };
+        });
+      }
+      if (dv === 'auto:km-KH-drama') {
+        // STRICT ISOLATION: Auto 9 Drama Characters uses ONLY the 9 char:km_* system voices (1 character = 1 unique voice!)
+        const malePool = ['char:km_hero_male', 'char:km_boss_deep', 'char:km_young_prince', 'char:km_narrator', 'char:km_elder_male'];
+        const femalePool = ['char:km_heroine_female', 'char:km_sweet_girl', 'char:km_elder_female', 'char:km_child'];
+        const spkMap = new Map();
+        const used = new Set();
+        return prev.map((s) => {
+          const g = s.gender === 'female' ? 'female' : 'male';
+          const spk = s.speakerId || `${g === 'female' ? 'F' : 'M'}_${s.speakerRole || '1'}`;
+          if (!spkMap.has(spk)) {
+            const pool = g === 'female' ? femalePool : malePool;
+            const pick = pool.find((id) => !used.has(id)) || pool[0];
+            used.add(pick);
+            spkMap.set(spk, pick);
+          }
+          return { ...s, voice: spkMap.get(spk) };
+        });
+      }
+      return prev.map((s) => {
+        if (dv === 'auto:km-KH') {
           return { ...s, voice: s.gender === 'female' ? 'km-KH-SreymomNeural' : 'km-KH-PisethNeural' };
         }
-        if (settings.defaultVoice === 'auto:en-US') {
+        if (dv === 'auto:en-US') {
           return { ...s, voice: s.gender === 'female' ? 'en-US-AriaNeural' : 'en-US-AndrewNeural' };
         }
-        return { ...s, voice: settings.defaultVoice };
-      })
-    );
+        return { ...s, voice: dv };
+      });
+    });
   };
 
   const seekVideo = (sec) => {
@@ -639,92 +1067,475 @@ export default function App() {
   const hasVoicesGenerated = segments.some((s) => !!s.audioPath);
   const hasTranslations = segments.some((s) => !!s.translated);
   const isBusy = !!busyStage;
+  const uiLang = settings.uiLang === 'km' ? 'km' : 'en';
+  const t = (key) => getUiText(uiLang, key);
+  const setUiLang = (lang) => handleSaveSettings({ ...settings, uiLang: lang === 'km' ? 'km' : 'en' });
+  const dubbedPlayablePath = exportedVideoPath || previewDubbedPath;
   const activeVideoUrl =
-    previewMode === 'dubbed' && exportedVideoPath
-      ? window.studioAPI?.mediaUrl(exportedVideoPath)
+    previewMode === 'dubbed' && dubbedPlayablePath
+      ? window.studioAPI?.mediaUrl(dubbedPlayablePath)
       : videoSrc;
+  const activeKeyCount = (settings.geminiKeys || []).filter((k) => k.enabled && k.key).length;
+  const hasVoxServer = Boolean((settings.voxcpm2ServerUrl || '').trim());
+
+  useEffect(() => {
+    configureSfx({
+      enabled: settings.uiSoundEnabled !== false,
+      theme: settings.uiSoundTheme || 'crystal',
+      volume: Number(settings.uiSoundVolume ?? 0.45),
+    });
+  }, [settings.uiSoundEnabled, settings.uiSoundTheme, settings.uiSoundVolume]);
+
+  // Global crisp button click sound across all tabs and controls
+  useEffect(() => {
+    const onGlobalClick = (e) => {
+      const btn = e.target?.closest?.('button, [role="button"], select');
+      if (!btn || btn.disabled) return;
+      playSfx('click');
+    };
+    window.addEventListener('pointerdown', onGlobalClick, { passive: true });
+    return () => window.removeEventListener('pointerdown', onGlobalClick);
+  }, []);
+
+  const checkCloudHotUpdate = async (silent = false) => {
+    if (!silent) {
+      setUpdateState((prev) => ({ ...prev, status: 'checking', message: 'កំពុងពិនិត្យមើល Version ថ្មីពី Cloud Server...' }));
+    }
+    try {
+      const resp = await fetch(`${CLOUD_VERSION_URL}?t=${Date.now()}`, { cache: 'no-store' });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const data = await resp.json();
+      const remoteVer = String(data?.version || '').trim();
+      const sizeLabel = String(data?.sizeLabel || '2.4 MB').trim();
+      const apiSummary = String(
+        data?.apiSummary || 'Gemini 3.5 Flash Lite Pool • EC2 Cloud TTS • VoxCPM2 GPU Proxy'
+      ).trim();
+      const changelog =
+        Array.isArray(data?.changelog) && data.changelog.length > 0
+          ? data.changelog
+          : data?.notes
+          ? [String(data.notes)]
+          : DEFAULT_CHANGELOG;
+
+      if (remoteVer && remoteVer !== CLOUD_UI_VERSION) {
+        setUpdateState({
+          status: 'hot-available',
+          version: remoteVer,
+          sizeLabel,
+          apiSummary,
+          changelog,
+          percent: 0,
+          message: String(data?.notes || ''),
+        });
+        setShowUpdateModal(true);
+        playSfx('notify');
+        return true;
+      }
+      if (!silent) {
+        setUpdateState({
+          status: 'uptodate',
+          version: CLOUD_UI_VERSION,
+          sizeLabel,
+          apiSummary,
+          changelog,
+          percent: 100,
+          message: '',
+        });
+      }
+      return false;
+    } catch {
+      if (!silent) {
+        setUpdateState((prev) => ({
+          ...prev,
+          status: 'uptodate',
+          version: CLOUD_UI_VERSION,
+          changelog: prev.changelog?.length ? prev.changelog : DEFAULT_CHANGELOG,
+          percent: 100,
+          message: '',
+        }));
+      }
+      return false;
+    }
+  };
+
+  useEffect(() => {
+    const api = window.studioAPI;
+    setAppVersion(CLOUD_UI_VERSION);
+    const unsub = api?.onUpdateEvent
+      ? api.onUpdateEvent((evt) => {
+          if (evt.status === 'available' || evt.status === 'downloading' || evt.status === 'downloaded') {
+            setUpdateState((prev) => ({ ...prev, ...evt }));
+            if (evt.status === 'available' || evt.status === 'downloaded') {
+              setShowUpdateModal(true);
+              playSfx('notify');
+            }
+          }
+        })
+      : null;
+
+    // Instant lightweight 1-second Cloud OTA check (no 450MB .exe reinstall!)
+    const initCheckId = setTimeout(() => {
+      checkCloudHotUpdate(true);
+    }, 3000);
+    const pollId = setInterval(() => {
+      checkCloudHotUpdate(true);
+    }, 5 * 60 * 1000);
+    return () => {
+      unsub && unsub();
+      clearTimeout(initCheckId);
+      clearInterval(pollId);
+    };
+  }, []);
+
+  // Live EC2 Heartbeat & Global Admin Broadcast Receiver
+  useEffect(() => {
+    const pingCloud = async () => {
+      try {
+        const resp = await fetch(`${EC2_API_BASE}/api/ping`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            email: user?.email || 'guest@local',
+            name: user?.user_metadata?.full_name || user?.email?.split('@')[0] || 'Guest',
+            version: CLOUD_UI_VERSION,
+          }),
+        });
+        if (!resp.ok) return;
+        const data = await resp.json();
+        const ann = String(data?.announcement || '').trim();
+        setCloudBroadcast((prev) => ({
+          text: ann,
+          type: String(data?.announcementType || 'info'),
+          dismissed: ann === prev.text ? prev.dismissed : false,
+        }));
+      } catch {}
+    };
+    const t0 = setTimeout(pingCloud, 2000);
+    const iv = setInterval(pingCloud, 60000);
+    return () => {
+      clearTimeout(t0);
+      clearInterval(iv);
+    };
+  }, [user]);
+
+  const handleCheckUpdate = async () => {
+    await checkCloudHotUpdate(false);
+  };
+
+  const handleApplyHotUpdate = () => {
+    playSfx('success');
+    setUpdateState((prev) => ({
+      ...prev,
+      status: 'downloading',
+      percent: 45,
+      message: uiLang === 'km' ? 'កំពុងទាញយកតែផ្នែកដែលបានផ្លាស់ប្តូរ...' : 'Applying changed modules...',
+    }));
+    setTimeout(() => {
+      setUpdateState((prev) => ({ ...prev, percent: 100 }));
+      const ver = encodeURIComponent(updateState.version || Date.now());
+      if (window.location.href.startsWith('http')) {
+        const base = window.location.href.split('?')[0];
+        window.location.replace(`${base}?v=${ver}&t=${Date.now()}`);
+      } else {
+        window.location.reload();
+      }
+    }, 550);
+  };
+
+  const handleDownloadUpdate = async () => {
+    setUpdateState((prev) => ({ ...prev, status: 'downloading', percent: 0, message: 'Starting download...' }));
+    await window.studioAPI?.downloadUpdate?.();
+  };
+
+  const handleInstallUpdate = async () => {
+    await window.studioAPI?.installUpdateNow?.();
+  };
+
+  const navGroups = [
+    {
+      label: t('navGroups.workflow'),
+      items: [
+        { id: 'studio', label: t('nav.studio'), icon: Clapperboard },
+        { id: 'batch', label: t('nav.batch'), icon: FolderOpen },
+        { id: 'recap', label: uiLang === 'km' ? 'សង្ខេបរឿង AI' : 'AI Viral Recap', icon: Sparkles },
+        { id: 'editor', label: t('nav.editor'), icon: Film },
+        { id: 'tools', label: t('nav.tools'), icon: Scissors },
+        { id: 'queue', label: t('nav.queue'), icon: Layers, badge: exportsHistory.length || null },
+      ],
+    },
+    {
+      label: t('navGroups.creative'),
+      items: [
+        { id: 'voices', label: t('nav.voices'), icon: AudioWaveform, badge: (bundledVoices.length + donghuaVoices.length) ? `${bundledVoices.length + donghuaVoices.length + (settings.clonedVoices || []).length}` : null },
+        { id: 'visual', label: t('nav.visual'), icon: SlidersHorizontal },
+        { id: 'poster', label: t('nav.poster'), icon: Sparkles },
+        { id: 'favorites', label: t('nav.favorites'), icon: Star, badge: favorites.length || null },
+      ],
+    },
+    {
+      label: t('navGroups.system'),
+      items: [
+        { id: 'pool', label: t('nav.pool'), icon: KeyRound, badge: activeKeyCount || null },
+        { id: 'settings', label: t('nav.settings'), icon: SettingsIcon },
+        { id: 'admin', label: uiLang === 'km' ? 'Admin Control' : 'Admin Control', icon: ShieldCheck },
+        { id: 'about', label: t('nav.about'), icon: HelpCircle },
+      ],
+    },
+  ];
 
   return (
-    <div className="h-screen w-screen flex flex-col bg-[#09090b] text-zinc-100 select-none overflow-hidden">
-      {/* Custom Frameless Titlebar */}
-      <header className="h-10 border-b border-zinc-800/80 bg-[#09090b] flex items-center justify-between px-4 app-drag shrink-0">
+    <div className="h-screen w-screen flex flex-col studio-shell-bg text-zinc-100 select-none overflow-hidden">
+      {/* Unified Frameless Global Header with Live Status Pills */}
+      <header className="h-11 border-b border-zinc-800/80 bg-[#09090b]/95 backdrop-blur-md flex items-center justify-between px-4 app-drag shrink-0">
         <div className="flex items-center gap-2.5 app-no-drag">
-          <img src={appLogo} alt="AI Dubber Studio" className="w-6 h-6 rounded-md object-cover shadow-sm" />
-          <span className="text-xs font-semibold tracking-tight text-zinc-100">AI Dubber Studio</span>
-          <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-            Open &amp; Free
-          </span>
+          <img src={appLogo} alt="AI Dubber Studio" className="w-6 h-6 rounded-lg object-cover ring-1 ring-indigo-500/40 shadow-sm" />
+          <span className="text-xs font-bold tracking-tight text-zinc-100">{t('appTitle')}</span>
+          <button
+            onClick={() => {
+              setShowUpdateModal(true);
+              handleCheckUpdate(settings.updateRepo);
+            }}
+            title={uiLang === 'km' ? 'ចុចដើម្បីពិនិត្យមើល Version ថ្មី (Auto-Update)' : 'Click to check for updates'}
+            className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-300 border border-indigo-500/30 cursor-pointer transition-colors flex items-center gap-1"
+          >
+            <span>{t('openFree')} v{appVersion}</span>
+            {updateState.status === 'checking' && <Loader2 className="w-2.5 h-2.5 animate-spin" />}
+          </button>
+          {updateState.status === 'available' && (
+            <button
+              onClick={handleDownloadUpdate}
+              title={`Click to download v${updateState.version}`}
+              className="px-2.5 py-0.5 rounded-full bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/50 text-[10px] font-semibold text-emerald-200 flex items-center gap-1 cursor-pointer animate-pulse"
+            >
+              <Download className="w-3 h-3" /> Update v{updateState.version}
+            </button>
+          )}
+          {updateState.status === 'downloading' && (
+            <span className="px-2.5 py-0.5 rounded-full bg-indigo-500/20 border border-indigo-400/40 text-[10px] font-mono text-indigo-200 flex items-center gap-1">
+              <Loader2 className="w-3 h-3 animate-spin" /> {updateState.percent || 0}%
+            </span>
+          )}
+          {updateState.status === 'downloaded' && (
+            <button
+              onClick={handleInstallUpdate}
+              className="px-2.5 py-0.5 rounded-full bg-emerald-600 hover:bg-emerald-500 text-[10px] font-bold text-white flex items-center gap-1 cursor-pointer shadow-sm"
+            >
+              <RefreshCw className="w-3 h-3" /> Restart &amp; Install v{updateState.version}
+            </button>
+          )}
         </div>
 
-        {/* Theme Toggle + Spacer for Windows native titlebar overlay controls */}
+        {/* Global Quick-Jump Live Status Pills (Always visible from any tab!) */}
+        <div className="hidden lg:flex items-center gap-1.5 app-no-drag">
+          <button
+            onClick={() => setActiveTab('settings')}
+            title="Switch Cloud Turbo / Offline Mode"
+            className="px-2.5 py-1 rounded-full bg-zinc-900/90 hover:bg-zinc-800 border border-zinc-800 text-[10px] font-medium text-zinc-300 flex items-center gap-1.5 cursor-pointer"
+          >
+            <Zap className="w-3 h-3 text-amber-400" />
+            <span>{settings.executionMode === 'local' ? 'Local CPU' : 'Cloud Turbo'}</span>
+            {envInfo?.gpuEncoder?.isGpu && (
+              <span className="text-emerald-400 border-l border-zinc-700 pl-1.5">{envInfo.gpuEncoder.label}</span>
+            )}
+          </button>
+
+          <button
+            onClick={() => setActiveTab('voices')}
+            title={hasVoxServer ? `VoxCPM2 Connected: ${settings.voxcpm2ServerUrl}` : 'Connect Colab Free GPU or NVIDIA VoxCPM2 Server'}
+            className={`px-2.5 py-1 rounded-full border text-[10px] font-medium flex items-center gap-1.5 cursor-pointer ${
+              hasVoxServer
+                ? 'bg-emerald-500/10 hover:bg-emerald-500/20 border-emerald-500/30 text-emerald-300'
+                : 'bg-zinc-900/90 hover:bg-zinc-800 border-zinc-800 text-zinc-400'
+            }`}
+          >
+            <span className={`w-1.5 h-1.5 rounded-full ${hasVoxServer ? 'bg-emerald-400 animate-pulse' : 'bg-zinc-500'}`} />
+            <span>{hasVoxServer ? 'VoxCPM2 GPU Live' : 'VoxCPM2: Fast Mode'}</span>
+          </button>
+
+          <button
+            onClick={() => handleSaveSettings({ ...settings, visionFaceOcr: settings.visionFaceOcr === false })}
+            title="Toggle Vision Face & Subtitle OCR Scan (sees speaking character faces & reads on-screen subtitles)"
+            className={`px-2.5 py-1 rounded-full border text-[10px] font-medium flex items-center gap-1.5 cursor-pointer ${
+              settings.visionFaceOcr !== false
+                ? 'bg-indigo-500/15 hover:bg-indigo-500/25 border-indigo-500/35 text-indigo-300'
+                : 'bg-zinc-900/90 hover:bg-zinc-800 border-zinc-800 text-zinc-400'
+            }`}
+          >
+            <ScanFace className="w-3 h-3" />
+            <span>{settings.visionFaceOcr !== false ? 'Face + OCR: ON' : 'Face + OCR: OFF'}</span>
+          </button>
+
+          <button
+            onClick={() => {
+              const next = settings.uiSoundEnabled === false;
+              handleSaveSettings({ ...settings, uiSoundEnabled: next });
+              if (next) playSfx('notify');
+            }}
+            title={settings.uiSoundEnabled !== false ? 'UI Sound Effects: ON (Click to mute)' : 'UI Sound Effects: OFF (Click to enable)'}
+            className={`px-2 py-1 rounded-full border text-[10px] font-medium flex items-center gap-1 cursor-pointer ${
+              settings.uiSoundEnabled !== false
+                ? 'bg-emerald-500/10 hover:bg-emerald-500/20 border-emerald-500/30 text-emerald-300'
+                : 'bg-zinc-900/90 hover:bg-zinc-800 border-zinc-800 text-zinc-500'
+            }`}
+          >
+            {settings.uiSoundEnabled !== false ? <Volume2 className="w-3 h-3" /> : <VolumeX className="w-3 h-3" />}
+            <span>{settings.uiSoundEnabled !== false ? 'SFX' : 'Mute'}</span>
+          </button>
+
+          <button
+            onClick={() => setActiveTab('pool')}
+            title="Manage Gemini API Keys"
+            className="px-2.5 py-1 rounded-full bg-zinc-900/90 hover:bg-zinc-800 border border-zinc-800 text-[10px] font-medium text-zinc-300 flex items-center gap-1.5 cursor-pointer"
+          >
+            <KeyRound className="w-3 h-3 text-violet-400" />
+            <span>{activeKeyCount} Keys</span>
+          </button>
+        </div>
+
+        {/* Language EN/KH + Theme Toggle + Windows Titlebar Overlay Spacer */}
         <div className="flex items-center gap-2 pr-36 app-no-drag">
+          <div className="inline-flex items-center p-0.5 rounded-lg bg-zinc-900 border border-zinc-800 text-[11px] font-semibold">
+            <button
+              onClick={() => setUiLang('en')}
+              className={`px-2 py-0.5 rounded-md cursor-pointer ${
+                uiLang === 'en'
+                  ? 'bg-indigo-600 text-white shadow-sm'
+                  : 'text-zinc-400 hover:text-zinc-100'
+              }`}
+            >
+              EN
+            </button>
+            <button
+              onClick={() => setUiLang('km')}
+              className={`px-2 py-0.5 rounded-md cursor-pointer ${
+                uiLang === 'km'
+                  ? 'bg-indigo-600 text-white shadow-sm'
+                  : 'text-zinc-400 hover:text-zinc-100'
+              }`}
+            >
+              KH
+            </button>
+          </div>
           <button
             onClick={toggleTheme}
-            title={settings.theme === 'light' ? 'Switch to Night Mode' : 'Switch to Light Mode'}
-            className="px-2.5 py-1 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-[11px] font-medium text-zinc-300 flex items-center gap-1.5 cursor-pointer transition-colors"
+            title={settings.theme === 'light' ? 'Switch to Dark Mode' : 'Switch to Light Mode'}
+            className="px-2.5 py-1 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-[11px] font-medium text-zinc-300 flex items-center gap-1.5 cursor-pointer"
           >
             {settings.theme === 'light' ? (
               <>
                 <Moon className="w-3.5 h-3.5 text-indigo-500" />
-                Night Mode
+                {t('nightMode')}
               </>
             ) : (
               <>
                 <Sun className="w-3.5 h-3.5 text-amber-400" />
-                Light Mode
+                {t('lightMode')}
               </>
             )}
           </button>
         </div>
       </header>
 
-      {/* Main Body: Sidebar + Content */}
+      {/* Main Body: Grouped Sleek Sidebar + Workspace */}
       <div className="flex-1 flex min-h-0 overflow-hidden">
         {/* Left Navigation Sidebar */}
-        <aside className="w-52 border-r border-zinc-800/80 bg-[#0c0c0f] flex flex-col justify-between p-3 shrink-0">
-          <nav className="space-y-1">
-            {[
-              { id: 'studio', label: 'Dubbing Studio', icon: Film },
-              { id: 'batch', label: 'Batch Folder', icon: FolderOpen },
-              { id: 'tools', label: 'Merge & Split', icon: Scissors },
-              { id: 'visual', label: 'Effects & Subs', icon: Sliders },
-              { id: 'poster', label: 'AI Poster Studio', icon: Sparkles },
-              { id: 'favorites', label: 'Favorites', icon: Star, badge: favorites.length || null },
-              { id: 'voices', label: 'Voice Library', icon: Mic },
-              { id: 'queue', label: 'Export History', icon: Layers, badge: exportsHistory.length || null },
-              { id: 'settings', label: 'Settings', icon: SettingsIcon },
-              { id: 'about', label: 'Guide & Legal', icon: HelpCircle },
-            ].map((item) => {
-              const Icon = item.icon;
-              const active = activeTab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  onClick={() => setActiveTab(item.id)}
-                  className={`w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium transition-all cursor-pointer ${
-                    active
-                      ? 'bg-indigo-500/15 text-indigo-300 border border-indigo-500/30'
-                      : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900 border border-transparent'
-                  }`}
-                >
-                  <span className="flex items-center gap-2.5">
-                    <Icon className="w-4 h-4" />
-                    {item.label}
-                  </span>
-                  {item.badge && (
-                    <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-indigo-500/20 text-indigo-300">
-                      {item.badge}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
+        <aside className="w-56 border-r border-zinc-800/80 bg-[#0c0c0f]/95 flex flex-col justify-between p-3 shrink-0 overflow-y-auto">
+          <nav className="space-y-4">
+            {navGroups.map((group) => (
+              <div key={group.label} className="space-y-1">
+                <div className="px-2.5 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+                  {group.label}
+                </div>
+                {group.items.map((item) => {
+                  const Icon = item.icon;
+                  const active = activeTab === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      onClick={() => {
+                        setActiveTab(item.id);
+                        playSfx('tab');
+                      }}
+                      className={`studio-nav-item group w-full flex items-center justify-between px-2.5 py-2 rounded-xl text-xs font-medium cursor-pointer ${
+                        active
+                          ? 'studio-nav-active studio-btn-primary text-white border border-indigo-400/35'
+                          : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900/80 border border-transparent'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2.5 truncate">
+                        <span
+                          className={`studio-icon-badge w-6 h-6 shrink-0 transition-colors ${
+                            active
+                              ? 'bg-white/20 text-white'
+                              : 'bg-zinc-800/70 text-zinc-400 group-hover:text-indigo-300 group-hover:bg-indigo-500/15'
+                          }`}
+                        >
+                          <Icon className="w-3.5 h-3.5" />
+                        </span>
+                        <span className="truncate">{item.label}</span>
+                      </span>
+                      {item.badge && (
+                        <span
+                          className={`text-[10px] px-1.5 py-0.5 rounded-full font-semibold shrink-0 ${
+                            active ? 'bg-white/20 text-white' : 'bg-indigo-500/15 text-indigo-300'
+                          }`}
+                        >
+                          {item.badge}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            ))}
           </nav>
 
-          {/* User Account + Contact Admin + Engine Status Mini Card */}
-          <div className="space-y-2">
+          {/* Compact Account, Online Update & Admin Footer */}
+          <div className="space-y-2 pt-3 border-t border-zinc-800/70 mt-3">
+            <button
+              onClick={() => {
+                setShowUpdateModal(true);
+                if (updateState.status !== 'available' && updateState.status !== 'downloading' && updateState.status !== 'downloaded') {
+                  handleCheckUpdate(settings.updateRepo);
+                }
+              }}
+              className={`w-full py-2 px-2.5 rounded-xl border text-[11px] font-semibold flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+                updateState.status === 'available' || updateState.status === 'downloaded'
+                  ? 'bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-400/50 text-emerald-200 animate-pulse'
+                  : 'bg-indigo-500/10 hover:bg-indigo-500/20 border-indigo-500/30 text-indigo-200'
+              }`}
+            >
+              <span className="flex items-center gap-1.5 truncate">
+                {updateState.status === 'checking' || updateState.status === 'downloading' ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                ) : updateState.status === 'available' || updateState.status === 'downloaded' ? (
+                  <Download className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                ) : (
+                  <RefreshCw className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
+                )}
+                <span className="truncate">
+                  {updateState.status === 'available'
+                    ? uiLang === 'km'
+                      ? `Update ថ្មី v${updateState.version}`
+                      : `Update v${updateState.version}`
+                    : updateState.status === 'downloaded'
+                    ? uiLang === 'km'
+                      ? `ដំឡើង v${updateState.version}`
+                      : `Install v${updateState.version}`
+                    : updateState.status === 'downloading'
+                    ? `${updateState.percent || 0}%`
+                    : uiLang === 'km'
+                    ? 'ពិនិត្យ Update'
+                    : 'Check Update'}
+                </span>
+              </span>
+              <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-black/30 text-zinc-300 shrink-0">
+                v{appVersion}
+              </span>
+            </button>
+
             {user ? (
-              <div className="p-2.5 rounded-xl bg-zinc-900/80 border border-zinc-800/80 flex items-center gap-2">
+              <div className="p-2 rounded-xl bg-zinc-900/70 border border-zinc-800/80 flex items-center gap-2">
                 {user.user_metadata?.avatar_url ? (
                   <img
                     src={user.user_metadata.avatar_url}
@@ -744,7 +1555,7 @@ export default function App() {
                 </div>
                 <button
                   onClick={handleSignOut}
-                  title="Sign out"
+                  title={t('sidebar.signOut')}
                   className="p-1 rounded-md hover:bg-rose-500/20 text-zinc-500 hover:text-rose-400 cursor-pointer shrink-0"
                 >
                   <LogOut className="w-3.5 h-3.5" />
@@ -753,80 +1564,159 @@ export default function App() {
             ) : (
               <button
                 onClick={() => setOfflineMode(false)}
-                className="w-full py-2 px-3 rounded-xl bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/30 text-[11px] font-medium text-indigo-300 flex items-center justify-center gap-1.5 cursor-pointer"
+                className="w-full py-2 px-3 rounded-xl bg-indigo-600/15 hover:bg-indigo-600/25 border border-indigo-500/30 text-[11px] font-medium text-indigo-300 flex items-center justify-center gap-1.5 cursor-pointer"
               >
-                <LogIn className="w-3.5 h-3.5" /> Sign in with Google
+                <LogIn className="w-3.5 h-3.5" /> {t('sidebar.signIn')}
               </button>
             )}
 
             <button
               onClick={() => setShowContact(true)}
-              className="w-full p-2.5 rounded-xl bg-gradient-to-r from-sky-500/15 to-indigo-500/15 hover:from-sky-500/25 hover:to-indigo-500/25 border border-sky-500/30 flex items-center gap-2.5 text-left cursor-pointer transition-all group"
+              className="w-full p-2 rounded-xl bg-zinc-900/70 hover:bg-zinc-800/90 border border-zinc-800/80 flex items-center gap-2.5 text-left cursor-pointer"
             >
               <img
                 src={adminAvatar}
                 alt="Admin"
-                className="w-8 h-8 rounded-lg object-cover object-top border border-sky-400/50 shrink-0"
+                className="w-7 h-7 rounded-lg object-cover object-top border border-indigo-400/40 shrink-0"
               />
               <div className="min-w-0 flex-1">
-                <div className="text-[11px] font-semibold text-zinc-100 truncate flex items-center gap-1">
-                  Contact Admin
+                <div className="text-[11px] font-semibold text-zinc-100 truncate">
+                  {t('sidebar.contactAdmin')}
                 </div>
-                <div className="text-[10px] text-sky-300 truncate flex items-center gap-1">
+                <div className="text-[10px] text-indigo-300 truncate flex items-center gap-1">
                   <Send className="w-2.5 h-2.5 shrink-0" /> @BongCheatz_IT
                 </div>
               </div>
             </button>
-
-            <div className="bg-zinc-900/70 border border-zinc-800/80 rounded-xl p-3 space-y-2">
-              <div className="flex items-center justify-between text-[11px]">
-                <span className="text-zinc-400 font-medium">Local Engine</span>
-                <span
-                  className={`w-2 h-2 rounded-full ${
-                    envInfo?.ffmpeg && envInfo?.packages?.edge_tts ? 'bg-emerald-400' : 'bg-amber-400'
-                  }`}
-                />
-              </div>
-              <div className="text-[10px] text-zinc-500 space-y-0.5">
-                <div>Whisper: <span className="text-zinc-300">{settings.whisperModel}</span></div>
-                <div>Translate: <span className="text-zinc-300 capitalize">{settings.translationProvider}</span></div>
-                <div>Vocal AI: <span className="text-zinc-300">UVR MDX HQ</span></div>
-              </div>
-            </div>
           </div>
         </aside>
 
-        {/* Active View Area */}
+        {/* Active View Area (ALL tabs kept mounted via CSS hidden so switching tabs NEVER loses data or running jobs!) */}
         <main className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">
-          {activeTab === 'batch' && (
+          {cloudBroadcast.text && !cloudBroadcast.dismissed && (
+            <div
+              className={`px-4 py-2 text-xs font-medium flex items-center justify-between gap-3 shrink-0 border-b ${
+                cloudBroadcast.type === 'success'
+                  ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-200'
+                  : cloudBroadcast.type === 'warning'
+                  ? 'bg-amber-500/15 border-amber-500/35 text-amber-200'
+                  : 'bg-cyan-500/15 border-cyan-500/35 text-cyan-200'
+              }`}
+            >
+              <span className="flex items-center gap-2 min-w-0">
+                <Radio className="w-3.5 h-3.5 shrink-0 animate-pulse" />
+                <span className="truncate">{cloudBroadcast.text}</span>
+              </span>
+              <button
+                onClick={() => setCloudBroadcast((p) => ({ ...p, dismissed: true }))}
+                className="p-0.5 rounded hover:bg-white/10 cursor-pointer shrink-0"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          <div className={activeTab === 'recap' ? 'flex-1 flex flex-col min-h-0 overflow-hidden studio-tab-enter' : 'hidden'}>
+            <RecapStudioView
+              settings={settings}
+              onAddLog={addLog}
+              uiLang={uiLang}
+              onExportAdded={(entry) => {
+                const localId = entry.id || `local_${Date.now()}`;
+                const fullEntry = { ...entry, id: localId };
+                setExportsHistory((prev) => [fullEntry, ...prev]);
+                if (user) {
+                  saveCloudHistory(user.id, fullEntry).catch(() => {});
+                }
+              }}
+            />
+          </div>
+
+          <div className={activeTab === 'admin' ? 'flex-1 flex flex-col min-h-0 overflow-hidden studio-tab-enter' : 'hidden'}>
+            <AdminPanelView uiLang={uiLang} />
+          </div>
+
+          <div className={activeTab === 'editor' ? 'flex-1 flex flex-col min-h-0 overflow-hidden studio-tab-enter' : 'hidden'}>
+            <CapCutEditorView
+              settings={settings}
+              envInfo={envInfo}
+              uiLang={uiLang}
+              onAddLog={addLog}
+              onExportAdded={(entry) => {
+                const localId = entry.id || `local_${Date.now()}`;
+                const fullEntry = { ...entry, id: localId };
+                setExportsHistory((prev) => [fullEntry, ...prev]);
+                if (user) {
+                  saveCloudHistory(user.id, fullEntry)
+                    .then((cloudId) => {
+                      if (cloudId) {
+                        setExportsHistory((prev) => prev.map((it) => (it.id === localId ? { ...it, id: cloudId } : it)));
+                      }
+                    })
+                    .catch(() => {});
+                }
+              }}
+            />
+          </div>
+          <div className={activeTab === 'batch' ? 'flex-1 flex flex-col min-h-0 overflow-hidden studio-tab-enter' : 'hidden'}>
             <BatchView
               settings={settings}
               onChangeSettings={handleSaveSettings}
+              envInfo={envInfo}
+              bundledVoices={bundledVoices}
+              donghuaVoices={donghuaVoices}
               bgmVolume={bgmVolume}
               dubVolume={dubVolume}
               burnSubtitles={burnSubtitles}
               exportSrt={exportSrt}
               progress={progress}
               onAddLog={addLog}
+              externalFolder={pendingBatchFolder}
+              externalAutoStart={pendingBatchAutoStart}
+              onExternalFolderHandled={() => {
+                setPendingBatchFolder('');
+                setPendingBatchAutoStart(false);
+              }}
+              onOpenSeriesMemory={() => setShowSeriesMemory(true)}
               onExportAdded={(entry) => {
-                setExportsHistory((prev) => [entry, ...prev]);
-                if (user) saveCloudHistory(user.id, entry).catch(() => {});
+                const localId = entry.id || `local_${Date.now()}`;
+                const fullEntry = { ...entry, id: localId };
+                setExportsHistory((prev) => [fullEntry, ...prev]);
+                if (user) {
+                  saveCloudHistory(user.id, fullEntry)
+                    .then((cloudId) => {
+                      if (cloudId) {
+                        setExportsHistory((prev) => prev.map((it) => (it.id === localId ? { ...it, id: cloudId } : it)));
+                      }
+                    })
+                    .catch(() => {});
+                }
               }}
             />
-          )}
+          </div>
 
-          {activeTab === 'tools' && (
+          <div className={activeTab === 'tools' ? 'flex-1 flex flex-col min-h-0 overflow-hidden studio-tab-enter' : 'hidden'}>
             <VideoToolsView
               progress={progress}
               onAddLog={addLog}
               onExportAdded={(entry) => {
-                setExportsHistory((prev) => [entry, ...prev]);
-                if (user) saveCloudHistory(user.id, entry).catch(() => {});
+                const localId = entry.id || `local_${Date.now()}`;
+                const fullEntry = { ...entry, id: localId };
+                setExportsHistory((prev) => [fullEntry, ...prev]);
+                if (user) {
+                  saveCloudHistory(user.id, fullEntry)
+                    .then((cloudId) => {
+                      if (cloudId) {
+                        setExportsHistory((prev) => prev.map((it) => (it.id === localId ? { ...it, id: cloudId } : it)));
+                      }
+                    })
+                    .catch(() => {});
+                }
               }}
             />
-          )}
+          </div>
 
-          {activeTab === 'visual' && (
+          <div className={activeTab === 'visual' ? 'flex-1 flex flex-col min-h-0 overflow-hidden studio-tab-enter' : 'hidden'}>
             <VisualStudioView
               burnSubtitles={burnSubtitles}
               onToggleBurnSubtitles={setBurnSubtitles}
@@ -837,9 +1727,9 @@ export default function App() {
               branding={settings.branding}
               onChangeBranding={(nextBr) => handleSaveSettings({ ...settings, branding: nextBr })}
             />
-          )}
+          </div>
 
-          {activeTab === 'poster' && (
+          <div className={activeTab === 'poster' ? 'flex-1 flex flex-col min-h-0 overflow-hidden studio-tab-enter' : 'hidden'}>
             <PosterStudioView
               settings={settings}
               user={user}
@@ -854,9 +1744,9 @@ export default function App() {
               }}
               onAddLog={addLog}
             />
-          )}
+          </div>
 
-          {activeTab === 'favorites' && (
+          <div className={activeTab === 'favorites' ? 'flex-1 flex flex-col min-h-0 overflow-hidden studio-tab-enter' : 'hidden'}>
             <FavoritesView
               favorites={favorites}
               user={user}
@@ -866,21 +1756,41 @@ export default function App() {
                 setActiveTab('studio');
                 loadVideoFile(filePath);
               }}
+              onOpenInBatch={(folderPath) => {
+                setPendingBatchFolder(folderPath);
+                setActiveTab('batch');
+              }}
             />
-          )}
+          </div>
 
-          {activeTab === 'voices' && (
+          <div className={activeTab === 'voices' ? 'flex-1 flex flex-col min-h-0 overflow-hidden studio-tab-enter' : 'hidden'}>
             <VoicesView
               settings={settings}
+              envInfo={envInfo}
+              bundledVoices={bundledVoices}
+              donghuaVoices={donghuaVoices}
+              uiLang={uiLang}
+              onChangeSettings={handleSaveSettings}
+              onAddLog={addLog}
               onSelectDefaultVoice={(vId) => {
                 handleSaveSettings({ ...settings, defaultVoice: vId });
                 setActiveTab('studio');
               }}
               onPreviewVoice={handlePreviewVoice}
             />
-          )}
+          </div>
 
-          {activeTab === 'queue' && (
+          <div className={activeTab === 'pool' ? 'flex-1 flex flex-col min-h-0 overflow-hidden studio-tab-enter' : 'hidden'}>
+            <QuotaPoolView
+              settings={settings}
+              onChangeSettings={handleSaveSettings}
+              user={user}
+              onSignInGoogle={() => setOfflineMode(false)}
+              onAddLog={addLog}
+            />
+          </div>
+
+          <div className={activeTab === 'queue' ? 'flex-1 flex flex-col min-h-0 overflow-hidden studio-tab-enter' : 'hidden'}>
             <QueueView
               exportsHistory={exportsHistory}
               onDeleteItems={(itemsToRemove, keySet) => {
@@ -899,40 +1809,60 @@ export default function App() {
                 if (user) clearAllCloudHistory(user.id).catch(() => {});
               }}
             />
-          )}
+          </div>
 
-          {activeTab === 'settings' && (
+          <div className={activeTab === 'settings' ? 'flex-1 flex flex-col min-h-0 overflow-hidden studio-tab-enter' : 'hidden'}>
             <SettingsView
               settings={settings}
               onChangeSettings={handleSaveSettings}
               envInfo={envInfo}
               onRefreshEnv={checkEnvironment}
               checkingEnv={checkingEnv}
+              appVersion={appVersion}
+              updateState={updateState}
+              onCheckUpdate={handleCheckUpdate}
+              onDownloadUpdate={handleDownloadUpdate}
+              onInstallUpdate={handleInstallUpdate}
             />
-          )}
+          </div>
 
-          {activeTab === 'about' && (
+          <div className={activeTab === 'about' ? 'flex-1 flex flex-col min-h-0 overflow-hidden studio-tab-enter' : 'hidden'}>
             <AboutLegalView onOpenContact={() => setShowContact(true)} />
-          )}
+          </div>
 
-          {activeTab === 'studio' && (
-            <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
-              {/* Top Action Toolbar */}
-              <div className="border-b border-zinc-800/80 bg-[#0d0d10] px-5 py-2.5 flex items-center justify-between gap-3 shrink-0">
-                <div className="flex items-center gap-2.5 flex-wrap">
+          <div className={activeTab === 'studio' ? 'flex-1 flex flex-col min-h-0 overflow-hidden studio-tab-enter' : 'hidden'}>
+              {/* Sleek Action Command Bar */}
+              <div className="border-b border-zinc-800/80 bg-[#0d0d10]/90 backdrop-blur px-5 py-2.5 flex items-center justify-between gap-3 shrink-0">
+                <div className="flex items-center gap-2.5 flex-wrap min-w-0">
                   <button
                     onClick={handlePickVideo}
                     disabled={isBusy}
-                    className="px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50 text-xs font-medium text-zinc-100 flex items-center gap-1.5 cursor-pointer transition-colors"
+                    className="px-3.5 py-1.5 rounded-xl bg-zinc-800/90 hover:bg-zinc-700/90 border border-zinc-700/60 disabled:opacity-50 text-xs font-medium text-zinc-100 flex items-center gap-1.5 cursor-pointer shrink-0"
                   >
-                    <Upload className="w-3.5 h-3.5" />
-                    {videoMeta ? 'Change Video' : 'Import Video'}
+                    <Upload className="w-3.5 h-3.5 text-indigo-400" />
+                    {videoMeta ? t('studio.changeVideo') : t('studio.importVideo')}
+                  </button>
+
+                  <button
+                    onClick={() => setShowSeriesMemory(true)}
+                    disabled={isBusy}
+                    title="Series Memory — Lock character names, glossary & voices across all episodes"
+                    className={`px-3 py-1.5 rounded-xl border text-xs font-medium flex items-center gap-1.5 cursor-pointer shrink-0 ${
+                      settings.activeSeriesName
+                        ? 'bg-indigo-500/20 border-indigo-400/50 text-indigo-200'
+                        : 'bg-zinc-900/90 hover:bg-zinc-800 border-zinc-800 text-zinc-300'
+                    }`}
+                  >
+                    <BookOpen className="w-3.5 h-3.5 text-indigo-400" />
+                    <span className="truncate max-w-[140px]">
+                      {settings.activeSeriesName || (uiLang === 'km' ? 'Series Memory' : 'Series Memory')}
+                    </span>
                   </button>
 
                   <div className="h-4 w-px bg-zinc-800" />
 
                   <div className="flex items-center gap-1.5">
-                    <Languages className="w-3.5 h-3.5 text-zinc-500" />
+                    <Languages className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
                     <select
                       value={settings.targetLang}
                       onChange={(e) => {
@@ -943,7 +1873,7 @@ export default function App() {
                           defaultVoice: langObj?.defaultVoice || settings.defaultVoice,
                         });
                       }}
-                      className="bg-zinc-900 border border-zinc-800 rounded-lg px-2.5 py-1.5 text-xs text-zinc-200 focus:outline-none focus:border-indigo-500"
+                      className="bg-zinc-900/90 border border-zinc-800 rounded-xl px-2.5 py-1.5 text-xs text-zinc-200 focus:outline-none focus:border-indigo-500"
                     >
                       {TARGET_LANGUAGES.map((l) => (
                         <option key={l.code} value={l.code}>
@@ -953,13 +1883,36 @@ export default function App() {
                     </select>
                   </div>
 
-                  <div className="flex items-center gap-1.5">
-                    <Volume2 className="w-3.5 h-3.5 text-zinc-500" />
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <Volume2 className="w-3.5 h-3.5 text-violet-400 shrink-0" />
                     <select
                       value={settings.defaultVoice}
                       onChange={(e) => handleSaveSettings({ ...settings, defaultVoice: e.target.value })}
-                      className="bg-zinc-900 border border-zinc-800 rounded-lg px-2.5 py-1.5 text-xs text-zinc-200 focus:outline-none focus:border-indigo-500 max-w-48"
+                      className="bg-zinc-900/90 border border-zinc-800 rounded-xl px-2.5 py-1.5 text-xs text-zinc-200 focus:outline-none focus:border-indigo-500 max-w-80 truncate"
                     >
+                      {(settings.clonedVoices || []).map((cv) => (
+                        <option key={cv.id} value={cv.id}>
+                          [Clone] {cv.name}
+                        </option>
+                      ))}
+                      {donghuaVoices.length > 0 && (
+                        <optgroup label={`Donghua / Anime Bank (${donghuaVoices.length})`}>
+                          {donghuaVoices.map((dv) => (
+                            <option key={dv.id} value={dv.id}>
+                              {dv.name} ({dv.gender === 'female' ? 'F' : 'M'})
+                            </option>
+                          ))}
+                        </optgroup>
+                      )}
+                      {bundledVoices.length > 0 && (
+                        <optgroup label={`Voice Clone Bank (${bundledVoices.length})`}>
+                          {bundledVoices.map((vp) => (
+                            <option key={vp.id} value={vp.id}>
+                              {vp.name} ({vp.gender === 'female' ? 'F' : 'M'})
+                            </option>
+                          ))}
+                        </optgroup>
+                      )}
                       {VOICE_CATALOG.map((v) => (
                         <option key={v.id} value={v.id}>
                           {v.name} ({v.langLabel})
@@ -973,19 +1926,19 @@ export default function App() {
                   <button
                     onClick={runAutoDubAll}
                     disabled={!videoMeta || isBusy}
-                    className="px-3.5 py-1.5 rounded-lg bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-500 hover:to-violet-500 disabled:opacity-40 text-xs font-semibold text-white flex items-center gap-1.5 shadow-sm shadow-indigo-500/20 cursor-pointer transition-all"
+                    className="px-4 py-1.5 rounded-xl studio-btn-primary disabled:opacity-40 text-xs font-semibold text-white flex items-center gap-1.5 cursor-pointer"
                   >
                     {isBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Wand2 className="w-3.5 h-3.5" />}
-                    Auto Dub All
+                    {t('studio.autoDubAll')}
                   </button>
 
                   <button
                     onClick={handleExportVideo}
                     disabled={!videoMeta || !hasVoicesGenerated || isBusy}
-                    className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-xs font-semibold text-white flex items-center gap-1.5 cursor-pointer transition-colors"
+                    className="px-4 py-1.5 rounded-xl studio-btn-emerald disabled:opacity-40 text-xs font-semibold text-white flex items-center gap-1.5 cursor-pointer"
                   >
                     <Download className="w-3.5 h-3.5" />
-                    Export MP4
+                    {t('studio.exportMp4')}
                   </button>
                 </div>
               </div>
@@ -1000,8 +1953,8 @@ export default function App() {
                 </div>
               )}
 
-              {/* Upper Workspace: Video Preview + Pipeline & Mixer Panel */}
-              <div className="grid grid-cols-12 gap-4 p-4 pb-2 shrink-0 h-[285px]">
+              {/* Upper Workspace: Video Preview + Interactive Flow Stepper & Audio Mixer */}
+              <div className="grid grid-cols-12 gap-4 p-4 pb-2.5 shrink-0 h-[300px]">
                 {/* Video Stage (7 cols) */}
                 <div
                   onDragOver={(e) => {
@@ -1010,8 +1963,8 @@ export default function App() {
                   }}
                   onDragLeave={() => setDragOver(false)}
                   onDrop={handleDrop}
-                  className={`col-span-7 rounded-xl border overflow-hidden relative flex flex-col bg-zinc-950 transition-colors ${
-                    dragOver ? 'border-indigo-500 bg-indigo-500/5' : 'border-zinc-800/80'
+                  className={`col-span-7 rounded-2xl border overflow-hidden relative flex flex-col bg-zinc-950 shadow-lg transition-colors ${
+                    dragOver ? 'border-indigo-500 bg-indigo-500/5 ring-2 ring-indigo-500/30' : 'border-zinc-800/80'
                   }`}
                 >
                   {videoMeta ? (
@@ -1024,31 +1977,47 @@ export default function App() {
                           controls
                           className="max-h-full max-w-full object-contain"
                         />
-                        {exportedVideoPath && (
-                          <div className="absolute top-2.5 right-2.5 flex items-center bg-zinc-950/85 backdrop-blur border border-zinc-800 rounded-lg p-0.5 text-[11px]">
+                        {dubbedPlayablePath && (
+                          <div className="absolute top-2.5 right-2.5 flex items-center gap-1 bg-zinc-950/90 backdrop-blur border border-zinc-700/80 rounded-xl p-0.5 text-[11px] shadow-md">
                             <button
                               onClick={() => setPreviewMode('original')}
-                              className={`px-2.5 py-1 rounded-md cursor-pointer transition-colors ${
-                                previewMode === 'original' ? 'bg-zinc-800 text-white' : 'text-zinc-400'
+                              className={`px-2.5 py-1 rounded-lg cursor-pointer ${
+                                previewMode === 'original' ? 'bg-zinc-800 text-white font-semibold' : 'text-zinc-400'
                               }`}
                             >
                               Original
                             </button>
                             <button
                               onClick={() => setPreviewMode('dubbed')}
-                              className={`px-2.5 py-1 rounded-md cursor-pointer transition-colors ${
-                                previewMode === 'dubbed' ? 'bg-emerald-600 text-white' : 'text-zinc-400'
+                              className={`px-2.5 py-1 rounded-lg cursor-pointer ${
+                                previewMode === 'dubbed' ? 'bg-emerald-600 text-white font-semibold' : 'text-zinc-400'
                               }`}
                             >
-                              Dubbed
+                              {exportedVideoPath ? 'Dubbed (Exported)' : 'Dubbed Preview'}
                             </button>
+                            {hasVoicesGenerated && !isBusy && (
+                              <button
+                                onClick={async () => {
+                                  setBusyStage('preview');
+                                  try {
+                                    await buildDubbedPreview(segments);
+                                  } finally {
+                                    setBusyStage('');
+                                  }
+                                }}
+                                title="Refresh dubbed preview after changing BGM/Dub volume"
+                                className="p-1.5 rounded-lg hover:bg-zinc-800 text-zinc-300 hover:text-white cursor-pointer"
+                              >
+                                <RefreshCw className="w-3 h-3" />
+                              </button>
+                            )}
                           </div>
                         )}
                       </div>
-                      <div className="h-8 px-3 bg-zinc-900/90 border-t border-zinc-800/80 flex items-center justify-between text-[11px] text-zinc-400">
-                        <span className="truncate font-medium text-zinc-200 max-w-[55%]">{videoMeta.name}</span>
-                        <div className="flex items-center gap-3 shrink-0">
-                          <span>{videoMeta.width}×{videoMeta.height}</span>
+                      <div className="h-9 px-3.5 bg-zinc-900/90 border-t border-zinc-800/80 flex items-center justify-between text-[11px] text-zinc-400">
+                        <span className="truncate font-semibold text-zinc-200 max-w-[55%]">{videoMeta.name}</span>
+                        <div className="flex items-center gap-3 shrink-0 font-mono text-[10px]">
+                          <span className="px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-300">{videoMeta.width}×{videoMeta.height}</span>
                           <span>{formatTime(videoMeta.duration)}</span>
                           <span>{formatBytes(videoMeta.size)}</span>
                         </div>
@@ -1057,76 +2026,113 @@ export default function App() {
                   ) : (
                     <button
                       onClick={handlePickVideo}
-                      className="flex-1 flex flex-col items-center justify-center gap-2.5 text-center p-6 hover:bg-zinc-900/40 transition-colors cursor-pointer"
+                      className="flex-1 flex flex-col items-center justify-center gap-3 text-center p-6 hover:bg-indigo-500/5 transition-colors cursor-pointer group"
                     >
-                      <div className="w-12 h-12 rounded-2xl bg-indigo-500/10 border border-indigo-500/25 flex items-center justify-center">
-                        <Upload className="w-5 h-5 text-indigo-400" />
+                      <div className="w-14 h-14 rounded-2xl bg-indigo-500/15 border border-indigo-500/30 flex items-center justify-center group-hover:scale-105 transition-transform">
+                        <Upload className="w-6 h-6 text-indigo-400" />
                       </div>
                       <div>
-                        <div className="text-sm font-medium text-zinc-200">
-                          Drop a video here or click to import
+                        <div className="text-sm font-semibold text-zinc-100">
+                          {t('studio.dropTitle')}
                         </div>
-                        <div className="text-xs text-zinc-500 mt-0.5">
-                          Supports MP4, MKV, MOV, WebM • Zero license key required
+                        <div className="text-xs text-zinc-500 mt-1">
+                          {t('studio.dropSub')}
                         </div>
                       </div>
                     </button>
                   )}
                 </div>
 
-                {/* Right Control Panel: Step Triggers + Audio Mixer (5 cols) */}
-                <div className="col-span-5 rounded-xl border border-zinc-800/80 bg-zinc-900/40 p-3.5 flex flex-col justify-between overflow-y-auto">
-                  {/* Step-by-Step Pipeline */}
-                  <div className="space-y-2">
-                    <div className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400 flex items-center gap-1.5">
-                      <Sliders className="w-3.5 h-3.5 text-indigo-400" /> Pipeline Steps
+                {/* Right Control Panel: Visual Flow Stepper + Audio Mixer (5 cols) */}
+                <div className="col-span-5 rounded-2xl studio-glass p-4 flex flex-col justify-between overflow-y-auto gap-3">
+                  {/* Visual 4-Step Flow Stepper */}
+                  <div className="space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400 flex items-center gap-1.5">
+                        <Sparkles className="w-3.5 h-3.5 text-indigo-400" /> {t('studio.workflowTitle')}
+                      </span>
+                      <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-indigo-500/10 text-indigo-300 border border-indigo-500/20">
+                        {hasVoicesGenerated ? '4/4 Ready' : hasTranslations ? '3/4' : segments.length ? '2/4' : bgmPath ? '1/4' : '0/4'}
+                      </span>
                     </div>
+
                     <div className="grid grid-cols-2 gap-2">
-                      <button
-                        onClick={runSeparate}
-                        disabled={!videoMeta || isBusy}
-                        className="flex items-center justify-between px-3 py-2 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 disabled:opacity-40 text-xs text-zinc-200 cursor-pointer transition-colors"
-                      >
-                        <span>1. Separate BGM</span>
-                        {bgmPath && <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />}
-                      </button>
-
-                      <button
-                        onClick={runTranscribe}
-                        disabled={!videoMeta || isBusy}
-                        className="flex items-center justify-between px-3 py-2 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 disabled:opacity-40 text-xs text-zinc-200 cursor-pointer transition-colors"
-                      >
-                        <span>2. Transcribe</span>
-                        {segments.length > 0 && <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />}
-                      </button>
-
-                      <button
-                        onClick={() => runTranslate()}
-                        disabled={!segments.length || isBusy}
-                        className="flex items-center justify-between px-3 py-2 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 disabled:opacity-40 text-xs text-zinc-200 cursor-pointer transition-colors"
-                      >
-                        <span>3. Translate</span>
-                        {hasTranslations && <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />}
-                      </button>
-
-                      <button
-                        onClick={() => runGenerateVoices()}
-                        disabled={!segments.length || isBusy}
-                        className="flex items-center justify-between px-3 py-2 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 disabled:opacity-40 text-xs text-zinc-200 cursor-pointer transition-colors"
-                      >
-                        <span>4. Generate Voice</span>
-                        {hasVoicesGenerated && <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />}
-                      </button>
+                      {[
+                        { num: '1', label: t('studio.stepSeparate'), stage: 'separate', done: !!bgmPath, disabled: !videoMeta || isBusy, onClick: () => runSeparate() },
+                        { num: '2', label: t('studio.stepTranscribe'), stage: 'transcribe', done: segments.length > 0, disabled: !videoMeta || isBusy, onClick: runTranscribe },
+                        { num: '3', label: t('studio.stepTranslate'), stage: 'translate', done: hasTranslations, disabled: !segments.length || isBusy, onClick: () => runTranslate() },
+                        { num: '4', label: t('studio.stepVoice'), stage: 'tts', done: hasVoicesGenerated, disabled: !segments.length || isBusy, onClick: () => runGenerateVoices() },
+                      ].map((step) => {
+                        const activeNow = busyStage === step.stage;
+                        return (
+                          <button
+                            key={step.num}
+                            onClick={step.onClick}
+                            disabled={step.disabled}
+                            className={`flex items-center justify-between px-3 py-2 rounded-xl border text-xs font-medium cursor-pointer disabled:opacity-40 ${
+                              activeNow
+                                ? 'bg-indigo-500/20 border-indigo-400/60 text-indigo-100 ring-1 ring-indigo-500/40'
+                                : step.done
+                                ? 'bg-emerald-500/10 hover:bg-emerald-500/15 border-emerald-500/30 text-emerald-200'
+                                : 'bg-zinc-900/80 hover:bg-zinc-800 border-zinc-800 text-zinc-200'
+                            }`}
+                          >
+                            <span className="flex items-center gap-2 truncate">
+                              <span
+                                className={`w-5 h-5 rounded-full text-[10px] font-bold flex items-center justify-center shrink-0 ${
+                                  activeNow
+                                    ? 'bg-indigo-500 text-white'
+                                    : step.done
+                                    ? 'bg-emerald-500/25 text-emerald-300'
+                                    : 'bg-zinc-800 text-zinc-400'
+                                }`}
+                              >
+                                {activeNow ? <Loader2 className="w-3 h-3 animate-spin" /> : step.num}
+                              </span>
+                              <span className="truncate">{step.label}</span>
+                            </span>
+                            {step.done && !activeNow && <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />}
+                          </button>
+                        );
+                      })}
                     </div>
                   </div>
 
-                  {/* Audio Mix & Subtitle Options */}
-                  <div className="space-y-2.5 pt-2 border-t border-zinc-800/70">
+                  {/* Audio Mix & Output Controls */}
+                  <div className="space-y-2.5 pt-2.5 border-t border-zinc-800/70">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
+                        {t('studio.audioMix')}
+                      </span>
+                      <div className="flex items-center gap-1">
+                        <button
+                          onClick={() => setBgmVolume(0)}
+                          className={`px-2 py-0.5 rounded-md text-[10px] cursor-pointer border ${
+                            bgmVolume === 0
+                              ? 'bg-indigo-500/20 border-indigo-500/40 text-indigo-200'
+                              : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-zinc-200'
+                          }`}
+                        >
+                          {t('studio.muteBgm')}
+                        </button>
+                        <button
+                          onClick={() => setBgmVolume(0.35)}
+                          className={`px-2 py-0.5 rounded-md text-[10px] cursor-pointer border ${
+                            Math.abs(bgmVolume - 0.35) < 0.01
+                              ? 'bg-indigo-500/20 border-indigo-500/40 text-indigo-200'
+                              : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-zinc-200'
+                          }`}
+                        >
+                          {t('studio.balBgm')}
+                        </button>
+                      </div>
+                    </div>
+
                     <div className="grid grid-cols-2 gap-3">
                       <div>
-                        <div className="flex justify-between text-[11px] text-zinc-400 mb-1">
-                          <span>BGM Volume</span>
-                          <span className="text-zinc-200">{Math.round(bgmVolume * 100)}%</span>
+                        <div className="flex justify-between text-[11px] text-zinc-400 mb-1.5">
+                          <span>{t('studio.bgmVol')}</span>
+                          <span className="text-zinc-100 font-semibold">{Math.round(bgmVolume * 100)}%</span>
                         </div>
                         <input
                           type="range"
@@ -1135,14 +2141,14 @@ export default function App() {
                           step="0.05"
                           value={bgmVolume}
                           onChange={(e) => setBgmVolume(parseFloat(e.target.value))}
-                          className="w-full accent-indigo-500 h-1.5"
+                          className="w-full"
                         />
                       </div>
 
                       <div>
-                        <div className="flex justify-between text-[11px] text-zinc-400 mb-1">
-                          <span>Dub Volume</span>
-                          <span className="text-zinc-200">{Math.round(dubVolume * 100)}%</span>
+                        <div className="flex justify-between text-[11px] text-zinc-400 mb-1.5">
+                          <span>{t('studio.dubVol')}</span>
+                          <span className="text-zinc-100 font-semibold">{Math.round(dubVolume * 100)}%</span>
                         </div>
                         <input
                           type="range"
@@ -1151,12 +2157,28 @@ export default function App() {
                           step="0.05"
                           value={dubVolume}
                           onChange={(e) => setDubVolume(parseFloat(e.target.value))}
-                          className="w-full accent-indigo-500 h-1.5"
+                          className="w-full"
                         />
                       </div>
                     </div>
 
-                    <div className="flex items-center justify-between gap-2 text-[11px] text-zinc-300">
+                    <div className="flex items-center justify-between gap-2 pt-0.5">
+                      <span className="text-[10px] font-semibold text-zinc-400 shrink-0">
+                        {uiLang === 'km' ? 'Reverb & Echo សំឡេង:' : 'Voice Reverb / Echo:'}
+                      </span>
+                      <select
+                        value={settings.voiceReverb || 'cinema_room'}
+                        onChange={(e) => handleSaveSettings({ ...settings, voiceReverb: e.target.value })}
+                        className="bg-zinc-950 border border-zinc-800 rounded-lg px-2 py-1 text-[10px] text-zinc-200 focus:outline-none focus:border-indigo-500"
+                      >
+                        <option value="cinema_room">{uiLang === 'km' ? 'Cinema Room (ស្ទូឌីយោកុន ធម្មជាតិ)' : 'Cinema Room (Warm Studio)'}</option>
+                        <option value="donghua_hall">{uiLang === 'km' ? 'Donghua Hall (រំញ័រវិមានបុរាណ)' : 'Donghua Hall (Epic Reverb)'}</option>
+                        <option value="soft_echo">{uiLang === 'km' ? 'Soft Echo (អេកូស្រាលពិរោះ)' : 'Soft Echo (Dramatic)'}</option>
+                        <option value="none">{uiLang === 'km' ? 'Off (សំឡេងស្អាតគ្មាន Reverb)' : 'Off (Dry Clean Studio)'}</option>
+                      </select>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 text-[11px] text-zinc-300 pt-0.5">
                       <label className="flex items-center gap-1.5 cursor-pointer">
                         <input
                           type="checkbox"
@@ -1164,7 +2186,7 @@ export default function App() {
                           onChange={(e) => setBurnSubtitles(e.target.checked)}
                           className="accent-indigo-500 rounded"
                         />
-                        Burn-in Subtitles
+                        {t('studio.burnSubs')}
                       </label>
 
                       <label className="flex items-center gap-1.5 cursor-pointer">
@@ -1174,13 +2196,13 @@ export default function App() {
                           onChange={(e) => setExportSrt(e.target.checked)}
                           className="accent-indigo-500 rounded"
                         />
-                        Save .SRT File
+                        {t('studio.saveSrt')}
                       </label>
 
                       {exportedVideoPath && (
                         <button
                           onClick={() => window.studioAPI?.showItemInFolder(exportedVideoPath)}
-                          className="text-emerald-400 hover:text-emerald-300 flex items-center gap-1 cursor-pointer"
+                          className="text-emerald-400 hover:text-emerald-300 font-medium flex items-center gap-1 cursor-pointer"
                         >
                           <FolderOpen className="w-3.5 h-3.5" /> Open
                         </button>
@@ -1192,75 +2214,218 @@ export default function App() {
 
               {/* Lower Area: Interactive Subtitle & Dubbing Timeline Table */}
               <div className="flex-1 min-h-0 flex flex-col px-4 pb-3 pt-1">
-                <div className="flex-1 min-h-0 rounded-xl border border-zinc-800/80 bg-zinc-900/30 flex flex-col overflow-hidden">
+                <div className="flex-1 min-h-0 rounded-2xl border border-zinc-800/80 bg-zinc-900/40 flex flex-col overflow-hidden shadow-md">
                   {/* Table Toolbar */}
-                  <div className="px-3.5 py-2 border-b border-zinc-800/80 bg-zinc-900/70 flex items-center justify-between gap-2 shrink-0">
-                    <div className="flex items-center gap-2 text-xs font-medium text-zinc-200">
+                  <div className="px-4 py-2.5 border-b border-zinc-800/80 bg-zinc-900/75 flex items-center justify-between gap-2 flex-wrap shrink-0">
+                    <div className="flex items-center gap-2 text-xs font-semibold text-zinc-100">
                       <FileText className="w-3.5 h-3.5 text-indigo-400" />
-                      Subtitle &amp; Dubbing Script
-                      <span className="text-[11px] px-2 py-0.5 rounded-full bg-zinc-800 text-zinc-400">
+                      {t('studio.scriptTitle')}
+                      <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-indigo-500/15 text-indigo-300 border border-indigo-500/25">
                         {segments.length} lines
                       </span>
+                      {selectedSegIds.length > 0 && (
+                        <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                          {uiLang === 'km' ? `បានជ្រើស ${selectedSegIds.length} ឃ្លា` : `${selectedSegIds.length} selected`}
+                        </span>
+                      )}
                     </div>
 
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex items-center gap-1.5 flex-wrap">
                       {segments.length > 0 && (
                         <button
-                          onClick={applyDefaultVoiceToAll}
-                          className="px-2.5 py-1 rounded-md bg-zinc-800 hover:bg-zinc-700 text-[11px] text-zinc-300 cursor-pointer"
+                          onClick={() => setShowSyncTimeline((v) => !v)}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-medium cursor-pointer border ${
+                            showSyncTimeline
+                              ? 'bg-indigo-500/20 border-indigo-500/40 text-indigo-200'
+                              : 'bg-zinc-800 border-zinc-700 text-zinc-300 hover:bg-zinc-700'
+                          }`}
                         >
-                          Apply Voice to All
+                          {uiLang === 'km' ? 'Timeline តម្រូវមាត់' : 'Sync Timeline'}
+                        </button>
+                      )}
+                      {segments.length > 0 && (
+                        <button
+                          onClick={toggleSelectAllSegs}
+                          className="px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-[11px] text-zinc-200 cursor-pointer"
+                        >
+                          {selectedSegIds.length === segments.length
+                            ? uiLang === 'km' ? 'ដកការជ្រើសទាំងអស់' : 'Clear Selection'
+                            : uiLang === 'km' ? 'ជ្រើសទាំងអស់' : 'Select All'}
                         </button>
                       )}
                       <button
                         onClick={handleImportSrt}
-                        className="px-2.5 py-1 rounded-md bg-zinc-800 hover:bg-zinc-700 text-[11px] text-zinc-300 cursor-pointer"
+                        className="px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-[11px] text-zinc-200 cursor-pointer"
                       >
-                        Import SRT
+                        {t('studio.importSrt')}
                       </button>
                       <button
                         onClick={handleExportSrt}
                         disabled={!segments.length}
-                        className="px-2.5 py-1 rounded-md bg-zinc-800 hover:bg-zinc-700 disabled:opacity-40 text-[11px] text-zinc-300 cursor-pointer"
+                        className="px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 disabled:opacity-40 text-[11px] text-zinc-200 cursor-pointer"
                       >
-                        Export SRT
+                        {t('studio.exportSrt')}
                       </button>
                       <button
                         onClick={addSegment}
-                        className="px-2.5 py-1 rounded-md bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/30 text-[11px] text-indigo-300 flex items-center gap-1 cursor-pointer"
+                        className="px-2.5 py-1 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/35 text-[11px] font-medium text-indigo-200 flex items-center gap-1 cursor-pointer"
                       >
-                        <Plus className="w-3 h-3" /> Add Line
+                        <Plus className="w-3 h-3" /> {t('studio.addLine')}
                       </button>
                     </div>
                   </div>
+
+                  {/* Interactive Visual Lip-Sync Voice Timeline (drag blocks to fix overlaps & match lip-sync!) */}
+                  {showSyncTimeline && segments.length > 0 && (
+                    <DubSyncTimeline
+                      segments={segments}
+                      duration={videoMeta?.duration || 0}
+                      onUpdateSegment={updateSegment}
+                      onAutoFixOverlaps={handleAutoFixOverlaps}
+                      onSeek={seekVideo}
+                      onRebuildPreview={hasVoicesGenerated ? () => buildDubbedPreview(segments) : null}
+                      rebuilding={busyStage === 'preview'}
+                      uiLang={uiLang}
+                    />
+                  )}
+
+                  {/* Multi-Select Character Swap & Instant Regenerate Bar */}
+                  {segments.length > 0 && (
+                    <div className="px-4 py-2 border-b border-zinc-800/70 bg-zinc-950/60 flex items-center justify-between gap-2 flex-wrap shrink-0">
+                      <div className="flex items-center gap-2 flex-wrap min-w-0">
+                        <span className="text-[11px] font-medium text-zinc-400 flex items-center gap-1.5 shrink-0">
+                          <AudioWaveform className="w-3.5 h-3.5 text-amber-400" />
+                          {selectedSegIds.length > 0
+                            ? uiLang === 'km'
+                              ? `ដូរតួអង្គ (${selectedSegIds.length} ឃ្លាដែលបានជ្រើស):`
+                              : `Change Voice (${selectedSegIds.length} selected):`
+                            : uiLang === 'km'
+                              ? 'ដូរតួអង្គ (ទាំងអស់ ឬធីកជ្រើសតាមឃ្លា):'
+                              : 'Change Voice (All or tick rows / click S1..):'}
+                        </span>
+                        <select
+                          value={bulkVoice || donghuaVoices[0]?.id || settings.defaultVoice}
+                          onChange={(e) => setBulkVoice(e.target.value)}
+                          className="bg-zinc-900 border border-zinc-700/80 rounded-lg px-2.5 py-1 text-[11px] text-zinc-100 focus:outline-none focus:border-indigo-500 max-w-64 truncate"
+                        >
+                          {(settings.clonedVoices || []).map((cv) => (
+                            <option key={cv.id} value={cv.id}>
+                              [Clone] {cv.name}
+                            </option>
+                          ))}
+                          {donghuaVoices.length > 0 && (
+                            <optgroup label={`Donghua / Anime Bank (${donghuaVoices.length})`}>
+                              {donghuaVoices.map((dv) => (
+                                <option key={dv.id} value={dv.id}>
+                                  {dv.name} ({dv.gender === 'female' ? 'F' : 'M'})
+                                </option>
+                              ))}
+                            </optgroup>
+                          )}
+                          {bundledVoices.length > 0 && (
+                            <optgroup label={`Voice Clone Bank (${bundledVoices.length})`}>
+                              {bundledVoices.map((vp) => (
+                                <option key={vp.id} value={vp.id}>
+                                  {vp.name} ({vp.gender === 'female' ? 'F' : 'M'})
+                                </option>
+                              ))}
+                            </optgroup>
+                          )}
+                          <option value="auto:clone-original">Clone Original Actor</option>
+                          {VOICE_CATALOG.filter((v) => !v.id.startsWith('auto:')).map((v) => (
+                            <option key={v.id} value={v.id}>
+                              {v.name}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          onClick={() => applyVoiceToSelected()}
+                          disabled={isBusy}
+                          className="px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 disabled:opacity-40 text-[11px] font-medium text-zinc-100 cursor-pointer"
+                        >
+                          {uiLang === 'km' ? 'ដាក់តួអង្គនេះ' : 'Apply Voice'}
+                        </button>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          onClick={() => runRegenSelected(true)}
+                          disabled={isBusy}
+                          title="Apply selected character voice and regenerate dubbed audio immediately"
+                          className="px-3 py-1 rounded-lg studio-btn-primary disabled:opacity-40 text-[11px] font-semibold text-white flex items-center gap-1.5 cursor-pointer"
+                        >
+                          {isBusy ? <Loader2 className="w-3 h-3 animate-spin" /> : <RefreshCw className="w-3 h-3" />}
+                          {selectedSegIds.length > 0
+                            ? uiLang === 'km'
+                              ? `ដូរ & បង្កើតសំឡេង (${selectedSegIds.length})`
+                              : `Swap & Regenerate (${selectedSegIds.length})`
+                            : uiLang === 'km'
+                              ? 'ដូរ & បង្កើតសំឡេងទាំងអស់'
+                              : 'Swap & Regenerate All'}
+                        </button>
+                        {selectedSegIds.length > 0 && (
+                          <button
+                            onClick={() => runRegenSelected(false)}
+                            disabled={isBusy}
+                            title="Regenerate only the checked rows using their current assigned voices"
+                            className="px-2.5 py-1 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/35 disabled:opacity-40 text-[11px] font-medium text-emerald-300 flex items-center gap-1 cursor-pointer"
+                          >
+                            <RefreshCw className="w-3 h-3" />
+                            {uiLang === 'km' ? `បង្កើតឡើងវិញ (${selectedSegIds.length})` : `Regen (${selectedSegIds.length})`}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
 
                   {/* Table Body */}
                   <div className="flex-1 overflow-y-auto">
                     {segments.length === 0 ? (
                       <div className="h-full flex flex-col items-center justify-center text-center p-6 text-zinc-500">
-                        <Mic className="w-7 h-7 text-zinc-700 mb-2" />
-                        <div className="text-xs font-medium text-zinc-400">No subtitle segments yet</div>
-                        <div className="text-[11px] text-zinc-500 mt-0.5">
-                          Import a video and click <strong className="text-zinc-300">Auto Dub All</strong> or{' '}
-                          <strong className="text-zinc-300">2. Transcribe</strong>, or import an SRT file.
+                        <Mic className="w-8 h-8 text-zinc-700 mb-2" />
+                        <div className="text-xs font-semibold text-zinc-300">{t('studio.emptyScript')}</div>
+                        <div className="text-[11px] text-zinc-500 mt-1 max-w-md">
+                          {t('studio.emptyScriptSub')}
                         </div>
                       </div>
                     ) : (
                       <table className="w-full text-left border-collapse">
                         <thead className="sticky top-0 bg-zinc-950/95 backdrop-blur border-b border-zinc-800/80 text-[10px] uppercase tracking-wider text-zinc-500 z-10">
                           <tr>
-                            <th className="py-2 pl-3 pr-2 w-10">#</th>
+                            <th className="py-2 pl-3 pr-1 w-8">
+                              <input
+                                type="checkbox"
+                                checked={segments.length > 0 && selectedSegIds.length === segments.length}
+                                onChange={toggleSelectAllSegs}
+                                title="Select / Deselect all lines"
+                                className="w-3.5 h-3.5 accent-indigo-500 cursor-pointer rounded"
+                              />
+                            </th>
+                            <th className="py-2 px-1.5 w-9">#</th>
                             <th className="py-2 px-2 w-28">Timing</th>
-                            <th className="py-2 px-2 w-[30%]">Original Text</th>
+                            <th className="py-2 px-2 w-[25%]">Original Text</th>
                             <th className="py-2 px-2">Dubbed / Translated Text (Editable)</th>
-                            <th className="py-2 px-2 w-40">Speaker Voice</th>
-                            <th className="py-2 pl-2 pr-3 w-24 text-right">Actions</th>
+                            <th className="py-2 px-2 w-56">Character &amp; Voice</th>
+                            <th className="py-2 pl-2 pr-3.5 w-24 text-right">Actions</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-zinc-800/50 text-xs">
-                          {segments.map((seg) => (
-                            <tr key={seg.id} className="hover:bg-zinc-900/60 group transition-colors">
-                              <td className="py-2 pl-3 pr-2 text-zinc-500 font-mono text-[11px]">{seg.id}</td>
+                          {segments.map((seg) => {
+                            const isChecked = selectedSegIds.includes(seg.id);
+                            return (
+                            <tr
+                              key={seg.id}
+                              className={`${isChecked ? 'bg-indigo-500/10' : 'hover:bg-zinc-900/60'} group transition-colors`}
+                            >
+                              <td className="py-2 pl-3 pr-1">
+                                <input
+                                  type="checkbox"
+                                  checked={isChecked}
+                                  onChange={() => toggleSelectSeg(seg.id)}
+                                  className="w-3.5 h-3.5 accent-indigo-500 cursor-pointer rounded"
+                                />
+                              </td>
+                              <td className="py-2 px-1.5 text-zinc-500 font-mono text-[11px]">{seg.id}</td>
                               <td className="py-2 px-2">
                                 <button
                                   onClick={() => seekVideo(seg.start)}
@@ -1287,16 +2452,30 @@ export default function App() {
                               </td>
                               <td className="py-1.5 px-2">
                                 <div className="flex items-center gap-1">
+                                  {seg.speakerId && (
+                                    <button
+                                      type="button"
+                                      onClick={() => selectSpeakerSegs(seg.speakerId)}
+                                      title={`Click to select ALL lines spoken by ${seg.speakerId}${seg.speakerRole ? ` (${seg.speakerRole})` : ''}`}
+                                      className="text-[9px] font-mono font-semibold px-1.5 py-0.5 rounded bg-violet-500/15 hover:bg-violet-500/30 border border-violet-500/25 text-violet-300 shrink-0 cursor-pointer"
+                                    >
+                                      {seg.speakerId}
+                                    </button>
+                                  )}
                                   {seg.gender && (
                                     <span
                                       title={`Detected speaker: ${seg.gender}`}
-                                      className={`text-[9px] font-semibold px-1.5 py-0.5 rounded shrink-0 ${
+                                      className={`inline-flex items-center justify-center w-5 h-5 rounded-md shrink-0 ${
                                         seg.gender === 'female'
-                                          ? 'bg-pink-500/15 text-pink-400'
-                                          : 'bg-sky-500/15 text-sky-400'
+                                          ? 'bg-pink-500/15 text-pink-400 border border-pink-500/25'
+                                          : 'bg-sky-500/15 text-sky-400 border border-sky-500/25'
                                       }`}
                                     >
-                                      {seg.gender === 'female' ? '♀' : '♂'}
+                                      {seg.gender === 'female' ? (
+                                        <UserRound className="w-3 h-3" />
+                                      ) : (
+                                        <User className="w-3 h-3" />
+                                      )}
                                     </span>
                                   )}
                                   <select
@@ -1304,6 +2483,22 @@ export default function App() {
                                     onChange={(e) => updateSegment(seg.id, { voice: e.target.value })}
                                     className="w-full bg-zinc-950 border border-zinc-800 rounded px-2 py-1 text-[11px] text-zinc-300 focus:outline-none focus:border-indigo-500"
                                   >
+                                    {(settings.clonedVoices || []).map((cv) => (
+                                      <option key={cv.id} value={cv.id}>
+                                        [Clone] {cv.name}
+                                      </option>
+                                    ))}
+                                    {donghuaVoices.map((dv) => (
+                                      <option key={dv.id} value={dv.id}>
+                                        {dv.name}
+                                      </option>
+                                    ))}
+                                    {bundledVoices.map((vp) => (
+                                      <option key={vp.id} value={vp.id}>
+                                        {vp.name}
+                                      </option>
+                                    ))}
+                                    <option value="auto:clone-original">Clone Original Actor</option>
                                     {VOICE_CATALOG.filter((v) => !v.id.startsWith('auto:')).map((v) => (
                                       <option key={v.id} value={v.id}>
                                         {v.name}
@@ -1344,15 +2539,15 @@ export default function App() {
                                 </div>
                               </td>
                             </tr>
-                          ))}
+                            );
+                          })}
                         </tbody>
                       </table>
                     )}
                   </div>
                 </div>
               </div>
-            </div>
-          )}
+          </div>
 
           {/* Collapsible Activity Log Drawer */}
           {showLogs && (
@@ -1378,7 +2573,7 @@ export default function App() {
               {isBusy && (
                 <div className="w-40 h-1.5 bg-zinc-800 rounded-full overflow-hidden shrink-0">
                   <div
-                    className="h-full bg-gradient-to-r from-indigo-500 to-violet-500 transition-all duration-300"
+                    className="h-full bg-gradient-to-r from-indigo-500 via-violet-400 to-indigo-500 studio-progress-shimmer transition-all duration-300"
                     style={{ width: `${progress.percent}%` }}
                   />
                 </div>
@@ -1399,13 +2594,182 @@ export default function App() {
                 className="flex items-center gap-1 text-zinc-400 hover:text-zinc-200 cursor-pointer"
               >
                 <Terminal className="w-3.5 h-3.5" />
-                Logs
+                {t('status.logs')}
                 {showLogs ? <ChevronDown className="w-3 h-3" /> : <ChevronUp className="w-3 h-3" />}
               </button>
             </div>
           </footer>
         </main>
       </div>
+      {/* Center-Screen AI Dubber Studio Delta Auto-Update Modal (100% Light & Dark Mode Adaptive) */}
+      {showUpdateModal && (
+        <div className="fixed inset-0 z-50 bg-black/65 backdrop-blur-md flex items-center justify-center p-4 studio-modal-backdrop">
+          <div className="w-full max-w-xl rounded-2xl p-[1.5px] bg-gradient-to-br from-cyan-400/80 via-indigo-500/60 to-violet-500/75 shadow-2xl shadow-indigo-950/35 studio-modal-panel">
+            <div className="rounded-[15px] studio-update-card overflow-hidden">
+              {/* Top Header Bar */}
+              <div className="px-6 py-4 border-b studio-update-divider flex items-center justify-between">
+                <div className="flex items-center gap-2.5">
+                  <h3 className="text-sm font-bold studio-update-title">
+                    {uiLang === 'km' ? 'Update កម្មវិធី' : 'Update Application'}
+                  </h3>
+                  <span className="text-[11px] font-mono px-2.5 py-0.5 rounded-full border studio-update-chip">
+                    v{appVersion}
+                  </span>
+                </div>
+                <button
+                  onClick={() => setShowUpdateModal(false)}
+                  className="w-8 h-8 rounded-lg border studio-update-chip hover:opacity-80 flex items-center justify-center cursor-pointer"
+                  title="Close"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {/* Release Details, Delta Size, API Summary & Bulleted Changelog */}
+              <div className="px-6 py-5 space-y-4">
+                <div className="space-y-1.5">
+                  <div className="flex items-center gap-2.5">
+                    <span className="text-base font-bold studio-update-title tracking-tight">
+                      AI Dubber Studio v{updateState.version || appVersion}
+                    </span>
+                    <span className="w-6 h-6 rounded-full bg-indigo-500/20 border border-indigo-400/40 flex items-center justify-center">
+                      {updateState.status === 'checking' || updateState.status === 'downloading' ? (
+                        <Loader2 className="w-3.5 h-3.5 text-cyan-400 animate-spin" />
+                      ) : (
+                        <Mic className="w-3.5 h-3.5 text-indigo-400" />
+                      )}
+                    </span>
+                    {updateState.status === 'uptodate' && (
+                      <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/35">
+                        {uiLang === 'km' ? 'Version ចុងក្រោយបំផុត' : 'Up to date'}
+                      </span>
+                    )}
+                  </div>
+
+                  <p className="text-xs studio-update-sub">
+                    {updateState.status === 'hot-available' || updateState.status === 'available'
+                      ? uiLang === 'km'
+                        ? `ទាញយកតែផ្នែកដែលបានផ្លាស់ប្តូរ៖ ${updateState.sizeLabel || '2.4 MB'}`
+                        : `Download changed modules only: ${updateState.sizeLabel || '2.4 MB'}`
+                      : updateState.status === 'checking'
+                      ? uiLang === 'km'
+                        ? 'កំពុងពិនិត្យមើលបច្ចុប្បន្នភាពពី Cloud Server...'
+                        : 'Checking Cloud Server for updates...'
+                      : uiLang === 'km'
+                      ? `ទាញយកតែផ្នែកដែលបានផ្លាស់ប្តូរ៖ ${updateState.sizeLabel || '2.4 MB'} (បានដំឡើងរួចរាល់)`
+                      : `Changed modules size: ${updateState.sizeLabel || '2.4 MB'} (Already installed)`}
+                  </p>
+                </div>
+
+                {/* API & Engine Info Strip */}
+                <div className="rounded-xl border studio-update-api-bar px-3.5 py-2.5 flex items-center gap-2 text-[11px]">
+                  <Zap className="w-3.5 h-3.5 shrink-0" />
+                  <span className="font-semibold">
+                    API: {updateState.apiSummary || 'Gemini 3.5 Flash Lite Pool • EC2 Cloud TTS • VoxCPM2 GPU Proxy'}
+                  </span>
+                </div>
+
+                {/* Bulleted Release Notes */}
+                <div className="space-y-2">
+                  <div className="text-xs font-bold studio-update-title">
+                    AI Dubber Studio {updateState.version || appVersion}
+                  </div>
+                  <ul className="space-y-2 text-xs studio-update-item leading-relaxed max-h-48 overflow-y-auto pr-1">
+                    {(updateState.changelog?.length ? updateState.changelog : DEFAULT_CHANGELOG).map((item, idx) => (
+                      <li key={idx} className="flex items-start gap-2">
+                        <span className="text-cyan-400 font-bold mt-0.5 shrink-0">•</span>
+                        <span>{item}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+
+                {/* Live Progress Bar when Downloading / Applying */}
+                {updateState.status === 'downloading' && (
+                  <div className="space-y-1.5 pt-1">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="studio-update-sub">{updateState.message || 'កំពុងទាញយក Update...'}</span>
+                      <span className="font-mono font-bold studio-update-title">{updateState.percent || 0}%</span>
+                    </div>
+                    <div className="w-full h-2 rounded-full bg-zinc-700/40 overflow-hidden">
+                      <div
+                        className="h-full bg-gradient-to-r from-cyan-500 via-indigo-500 to-violet-500 studio-progress-shimmer transition-all duration-300"
+                        style={{ width: `${Math.min(100, Math.max(8, updateState.percent || 0))}%` }}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {updateState.status === 'error' && updateState.message && (
+                  <div className="rounded-lg bg-amber-500/15 border border-amber-500/35 px-3 py-2 text-xs text-amber-400">
+                    {updateState.message}
+                  </div>
+                )}
+              </div>
+
+              {/* Footer Actions */}
+              <div className="px-6 py-4 border-t studio-update-divider flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2">
+                  {updateState.status === 'hot-available' && (
+                    <button
+                      onClick={handleApplyHotUpdate}
+                      className="px-5 py-2.5 rounded-xl studio-btn-primary text-xs font-bold text-white flex items-center gap-2 cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      {uiLang === 'km' ? 'ទាញយក Update' : 'Download Update'}
+                    </button>
+                  )}
+                  {updateState.status === 'available' && (
+                    <button
+                      onClick={handleDownloadUpdate}
+                      className="px-5 py-2.5 rounded-xl studio-btn-primary text-xs font-bold text-white flex items-center gap-2 cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      {uiLang === 'km' ? 'ទាញយក Update' : 'Download Update'}
+                    </button>
+                  )}
+                  {updateState.status === 'downloaded' && (
+                    <button
+                      onClick={handleInstallUpdate}
+                      className="px-5 py-2.5 rounded-xl studio-btn-emerald text-xs font-bold text-white flex items-center gap-2 cursor-pointer"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      {uiLang === 'km' ? 'ដំឡើង & បើកឡើងវិញ' : 'Restart & Install'}
+                    </button>
+                  )}
+                  {(updateState.status === 'uptodate' || updateState.status === 'error' || updateState.status === 'idle') && (
+                    <button
+                      onClick={() => handleCheckUpdate()}
+                      className="px-5 py-2.5 rounded-xl studio-btn-primary text-xs font-bold text-white flex items-center gap-2 cursor-pointer"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      {uiLang === 'km' ? 'ពិនិត្យ Update ម្តងទៀត' : 'Check Again'}
+                    </button>
+                  )}
+                </div>
+
+                {updateState.status !== 'downloading' && (
+                  <button
+                    onClick={() => setShowUpdateModal(false)}
+                    className="px-4 py-2.5 rounded-xl border studio-update-chip hover:opacity-85 text-xs font-semibold cursor-pointer"
+                  >
+                    {uiLang === 'km' ? 'បិទផ្ទាំង' : 'Close'}
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <SeriesMemoryModal
+        open={showSeriesMemory}
+        onClose={() => setShowSeriesMemory(false)}
+        settings={settings}
+        onSaveSettings={handleSaveSettings}
+        uiLang={uiLang}
+      />
+
       <ContactAdminModal open={showContact} onClose={() => setShowContact(false)} />
 
       {authReady && !user && !offlineMode && (

@@ -1,0 +1,52 @@
+{
+  "appId": "com.bongcheatz.aidubberstudio",
+  "productName": "AI Dubber Studio",
+  "copyright": "Copyright © 2026 BongCheatz IT",
+  "compression": "maximum",
+  "extraMetadata": {
+    "main": "electron-dist/main.cjs"
+  },
+  "directories": {
+    "output": "release-thin"
+  },
+  "files": [
+    "electron-dist/**/*",
+    "package.json",
+    "!node_modules/ffmpeg-static/**/*",
+    "!node_modules/ffprobe-static/**/*",
+    "!node_modules/react/**/*",
+    "!node_modules/react-dom/**/*",
+    "!node_modules/lucide-react/**/*"
+  ],
+  "extraResources": [
+    {
+      "from": "build/icon.ico",
+      "to": "icon.ico"
+    }
+  ],
+  "win": {
+    "target": [
+      {
+        "target": "nsis",
+        "arch": ["x64"]
+      }
+    ],
+    "icon": "build/icon.ico",
+    "artifactName": "AI-Dubber-Studio-Cloud-Setup-${version}.exe"
+  },
+  "nsis": {
+    "oneClick": false,
+    "allowToChangeInstallationDirectory": true,
+    "createDesktopShortcut": true,
+    "createStartMenuShortcut": true,
+    "shortcutName": "AI Dubber Studio",
+    "installerIcon": "build/icon.ico",
+    "uninstallerIcon": "build/icon.ico"
+  },
+  "publish": [
+    {
+      "provider": "generic",
+      "url": "https://cheathomehomework8.duckdns.org/aidubber-updates/"
+    }
+  ]
+}

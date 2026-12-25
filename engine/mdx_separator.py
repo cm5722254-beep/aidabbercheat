@@ -92,11 +92,11 @@ def _istft_torch_compat(spec: np.ndarray, n_fft: int, hop: int, window: np.ndarr
     return out[:, pad:pad + length]
 
 
-def separate_vocals_mdx(input_wav: str, bgm_out: str, vocals_out: str, progress_cb=None):
+def separate_vocals_mdx(input_wav: str, bgm_out: str, vocals_out: str, progress_cb=None, max_threads: int = 0):
     """
     Removes human speech/vocals completely using UVR-MDX-NET-Inst_HQ_3 ONNX,
     keeping background music & sound effects clean.
-    Memory-efficient & low-spec PC friendly (pre-allocated buffer, safe CPU thread cap, immediate GC).
+    Memory-efficient & thermal-safe (DirectML GPU if available, capped CPU threads, immediate GC).
     """
     model_path = ensure_model(progress_cb)
 
@@ -104,14 +104,29 @@ def separate_vocals_mdx(input_wav: str, bgm_out: str, vocals_out: str, progress_
         progress_cb(25, "Loading AI Vocal Remover (UVR-MDX-NET-Inst_HQ_3)...")
 
     cpu_cores = os.cpu_count() or 2
-    safe_threads = max(1, min(4, cpu_cores // 2 if cpu_cores >= 4 else max(1, cpu_cores - 1)))
+    if max_threads and max_threads > 0:
+        safe_threads = max(1, min(4, int(max_threads)))
+    else:
+        safe_threads = max(1, min(3, cpu_cores // 4 if cpu_cores >= 8 else max(1, cpu_cores // 2)))
 
     sess_opts = ort.SessionOptions()
     sess_opts.intra_op_num_threads = safe_threads
     sess_opts.inter_op_num_threads = 1
     sess_opts.enable_mem_pattern = False
     sess_opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
-    session = ort.InferenceSession(model_path, sess_options=sess_opts, providers=["CPUExecutionProvider"])
+
+    avail_providers = ort.get_available_providers()
+    providers = []
+    if "DmlExecutionProvider" in avail_providers:
+        providers.append("DmlExecutionProvider")
+    elif "CUDAExecutionProvider" in avail_providers:
+        providers.append("CUDAExecutionProvider")
+    providers.append("CPUExecutionProvider")
+
+    try:
+        session = ort.InferenceSession(model_path, sess_options=sess_opts, providers=providers)
+    except Exception:
+        session = ort.InferenceSession(model_path, sess_options=sess_opts, providers=["CPUExecutionProvider"])
     input_name = session.get_inputs()[0].name
     in_shape = session.get_inputs()[0].shape
 

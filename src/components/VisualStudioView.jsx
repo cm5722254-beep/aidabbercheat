@@ -13,11 +13,13 @@ import {
 } from 'lucide-react';
 
 const KHMER_FONTS = [
+  { id: 'Khmer Mondulkiri', label: 'Khmer Mondulkiri (មណ្ឌលគិរី — ជើងអក្សរច្បាស់ស្អាត)' },
+  { id: 'Khmer OS Siemreap', label: 'Khmer OS Siemreap (សៀមរាប OS — ជើងអក្សរត្រឹមត្រូវ)' },
+  { id: 'Noto Sans Khmer', label: 'Noto Sans Khmer (ទំនើប ច្បាស់ល្អ)' },
   { id: 'Battambang', label: 'Khmer Battambang (បាត់ដំបង — ពេញនិយម)' },
   { id: 'Siemreap', label: 'Khmer Siemreap (សៀមរាប — ស្អាតទន់ភ្លន់)' },
   { id: 'Khmer', label: 'Khmer NiDA / OS (ខ្មែរ NiDA — ស្តង់ដារ)' },
   { id: 'Moul', label: 'Khmer Moul (មូល — សម្រាប់ចំណងជើង)' },
-  { id: 'Noto Sans Khmer', label: 'Noto Sans Khmer (Modern Clean)' },
 ];
 
 const SUB_PRESETS = [
@@ -69,6 +71,12 @@ export const DEFAULT_VIDEO_EFFECTS = {
   zoomPercent: 100,
   slimFacePercent: 100,
   aspectRatio: 'original',
+  tiktokTitle: '',
+  subMaskMode: 'none',
+  subMaskY: 80,
+  subMaskHeight: 12,
+  subMaskColor: '#000000',
+  subMaskOpacity: 0.85,
   cropTop: 0,
   cropBottom: 0,
   cropLeft: 0,
@@ -542,6 +550,7 @@ export default function VisualStudioView({
                   >
                     <option value="original">Original Ratio</option>
                     <option value="9:16">9:16 TikTok / Reels (Blur BG)</option>
+                    <option value="9:16_title">9:16 TikTok / Reels + Moul Title Banner</option>
                     <option value="16:9">16:9 YouTube HD</option>
                     <option value="1:1">1:1 Square</option>
                     <option value="4:5">4:5 Facebook Feed</option>
@@ -573,6 +582,104 @@ export default function VisualStudioView({
                     className="w-full accent-indigo-500"
                   />
                 </div>
+                {(fx.aspectRatio === '9:16' || fx.aspectRatio === '9:16_title') && (
+                  <div className="col-span-2">
+                    <label className="block text-xs text-zinc-400 mb-1">
+                      TikTok / Reels Top Title Banner (Khmer Moul Font — Optional)
+                    </label>
+                    <input
+                      value={fx.tiktokTitle || ''}
+                      onChange={(e) => setFx({ tiktokTitle: e.target.value })}
+                      placeholder="ឧទាហរណ៍៖ ភរិយាអាថ៌កំបាំង — ភាគទី ០១"
+                      className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-2.5 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-amber-500"
+                    />
+                  </div>
+                )}
+              </div>
+
+              {/* Blur / Solid Cover Box over original Chinese subtitles */}
+              <div className="pt-2 border-t border-zinc-800/70 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-medium text-zinc-200">
+                      Original Subtitle Cover Box (Blur / Solid Mask)
+                    </div>
+                    <div className="text-[10px] text-zinc-500">
+                      Hide hardcoded Chinese subtitles without cropping the video frame
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    {[
+                      { id: 'none', label: 'Off' },
+                      { id: 'blur', label: 'Blur Bar' },
+                      { id: 'solid', label: 'Solid Box' },
+                    ].map((m) => (
+                      <button
+                        key={m.id}
+                        onClick={() => setFx({ subMaskMode: m.id })}
+                        className={`px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer border ${
+                          (fx.subMaskMode || 'none') === m.id
+                            ? 'bg-amber-500/20 border-amber-500/40 text-amber-200'
+                            : 'bg-zinc-950 border-zinc-800 text-zinc-400 hover:text-zinc-200'
+                        }`}
+                      >
+                        {m.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {fx.subMaskMode && fx.subMaskMode !== 'none' && (
+                  <div className="grid grid-cols-2 gap-3 text-xs bg-zinc-950/60 border border-zinc-800/70 rounded-lg p-3">
+                    <div>
+                      <label className="text-zinc-400">Position from Top ({fx.subMaskY ?? 80}%)</label>
+                      <input
+                        type="range"
+                        min="50"
+                        max="94"
+                        value={fx.subMaskY ?? 80}
+                        onChange={(e) => setFx({ subMaskY: parseInt(e.target.value, 10) })}
+                        className="w-full accent-amber-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-zinc-400">Box Height ({fx.subMaskHeight ?? 12}%)</label>
+                      <input
+                        type="range"
+                        min="4"
+                        max="28"
+                        value={fx.subMaskHeight ?? 12}
+                        onChange={(e) => setFx({ subMaskHeight: parseInt(e.target.value, 10) })}
+                        className="w-full accent-amber-500"
+                      />
+                    </div>
+                    {fx.subMaskMode === 'solid' && (
+                      <>
+                        <div className="flex items-center gap-2">
+                          <label className="text-zinc-400">Box Color</label>
+                          <input
+                            type="color"
+                            value={fx.subMaskColor || '#000000'}
+                            onChange={(e) => setFx({ subMaskColor: e.target.value })}
+                            className="w-8 h-6 rounded bg-transparent border border-zinc-700 cursor-pointer"
+                          />
+                        </div>
+                        <div>
+                          <label className="text-zinc-400">Opacity ({Math.round((fx.subMaskOpacity ?? 0.85) * 100)}%)</label>
+                          <input
+                            type="range"
+                            min="0.2"
+                            max="1"
+                            step="0.05"
+                            value={fx.subMaskOpacity ?? 0.85}
+                            onChange={(e) => setFx({ subMaskOpacity: parseFloat(e.target.value) })}
+                            className="w-full accent-amber-500"
+                          />
+                        </div>
+                      </>
+                    )}
+                  </div>
+                )}
               </div>
 
               <div className="pt-2 border-t border-zinc-800/70">

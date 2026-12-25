@@ -151,12 +151,22 @@ export default function FavoritesView({
 
                 <div className="flex items-center gap-1.5 shrink-0">
                   {fav.kind === 'folder' ? (
-                    <button
-                      onClick={() => window.studioAPI?.openPath(fav.path)}
-                      className="px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs font-medium text-zinc-100 flex items-center gap-1 cursor-pointer"
-                    >
-                      <ExternalLink className="w-3.5 h-3.5" /> Open Folder
-                    </button>
+                    <>
+                      {onOpenInBatch && (
+                        <button
+                          onClick={() => onOpenInBatch(fav.path)}
+                          className="px-3 py-1.5 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/30 text-xs font-medium text-indigo-300 cursor-pointer"
+                        >
+                          Open in Batch
+                        </button>
+                      )}
+                      <button
+                        onClick={() => window.studioAPI?.openPath(fav.path)}
+                        className="px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs font-medium text-zinc-100 flex items-center gap-1 cursor-pointer"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" /> Open Folder
+                      </button>
+                    </>
                   ) : (
                     <button
                       onClick={() => onOpenInStudio?.(fav.path)}

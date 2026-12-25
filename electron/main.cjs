@@ -1,36 +1,68 @@
-const { app, BrowserWindow, ipcMain, dialog, shell, protocol } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, protocol, session } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
 const crypto = require('crypto');
 const http = require('http');
+const https = require('https');
 const { spawn } = require('child_process');
 const { pathToFileURL } = require('url');
-const ffmpegPath = require('ffmpeg-static');
-const ffprobePath = require('ffprobe-static').path;
+let ffmpegPath = '';
+let ffprobePath = '';
+try { ffmpegPath = require('ffmpeg-static') || ''; } catch {}
+try { ffprobePath = (require('ffprobe-static') || {}).path || ''; } catch {}
+
+const CLOUD_APP_URL = 'https://cheathomehomework8.duckdns.org/aidubber-app/';
+const CLOUD_ENGINE_MANIFEST_URL = 'https://cheathomehomework8.duckdns.org/aidubber-packages/manifest.json';
+
+function getCloudEngineDir() {
+  return path.join(app.getPath('userData'), 'cloud-engine');
+}
+
+function getActiveEngineRoot() {
+  if (app.isPackaged) {
+    const bundledRoot = path.join(process.resourcesPath, 'engine');
+    if (fs.existsSync(path.join(bundledRoot, 'dub_engine.exe'))) {
+      return bundledRoot;
+    }
+    return getCloudEngineDir();
+  }
+  return path.join(__dirname, '..', 'engine');
+}
 
 let mainWindow = null;
-let activeChild = null;
+const activeChildren = new Set();
+const heavyChildren = new Set();
+const idleWorkers = []; // Warm persistent Python workers (--worker mode) for zero startup overhead!
+const MAX_IDLE_WORKERS = 6;
+const WORKER_IDLE_TTL_MS = 120000;
+const HEAVY_COMMANDS = new Set(['separate', 'transcribe', 'cloud_analyze', 'tts_generate', 'export', 'dub_episode', 'merge_videos', 'split_video']);
 
 const isDev = !app.isPackaged && process.env.NODE_ENV !== 'production';
 
 function getFfmpegBin() {
   if (app.isPackaged) {
-    return path.join(process.resourcesPath, 'bin', 'ffmpeg.exe');
+    const p1 = path.join(process.resourcesPath, 'bin', 'ffmpeg.exe');
+    if (fs.existsSync(p1)) return p1;
+    const p2 = path.join(getActiveEngineRoot(), 'bin', 'ffmpeg.exe');
+    if (fs.existsSync(p2)) return p2;
   }
-  return ffmpegPath;
+  return ffmpegPath || 'ffmpeg';
 }
 
 function getFfprobeBin() {
   if (app.isPackaged) {
-    return path.join(process.resourcesPath, 'bin', 'ffprobe.exe');
+    const p1 = path.join(process.resourcesPath, 'bin', 'ffprobe.exe');
+    if (fs.existsSync(p1)) return p1;
+    const p2 = path.join(getActiveEngineRoot(), 'bin', 'ffprobe.exe');
+    if (fs.existsSync(p2)) return p2;
   }
-  return ffprobePath;
+  return ffprobePath || 'ffprobe';
 }
 
 function getEngineSpawnArgs(command, cfgPath) {
   if (app.isPackaged) {
-    const bundledExe = path.join(process.resourcesPath, 'engine', 'dub_engine.exe');
+    const bundledExe = path.join(getActiveEngineRoot(), 'dub_engine.exe');
     return { exe: bundledExe, args: ['--command', command, '--config', cfgPath] };
   }
   const venvPy = path.join(__dirname, '..', 'engine', '.venv', 'Scripts', 'python.exe');
@@ -43,10 +75,46 @@ function getSettingsPath() {
   return path.join(app.getPath('userData'), 'studio-settings.json');
 }
 
+let _cachedWorkRoot = '';
 function getWorkRoot() {
-  const dir = path.join(app.getPath('userData'), 'workspace');
-  fs.mkdirSync(dir, { recursive: true });
-  return dir;
+  if (_cachedWorkRoot) {
+    try {
+      fs.mkdirSync(_cachedWorkRoot, { recursive: true });
+      return _cachedWorkRoot;
+    } catch {}
+  }
+  const defaultDir = path.join(app.getPath('userData'), 'workspace');
+  let bestDir = defaultDir;
+  let bestFree = 0;
+  try {
+    if (typeof fs.statfsSync === 'function') {
+      fs.mkdirSync(defaultDir, { recursive: true });
+      const st = fs.statfsSync(defaultDir);
+      bestFree = (st.bavail || 0) * (st.bsize || 4096);
+    }
+  } catch {}
+
+  // On Windows, if C: has < 20 GB free, automatically route temp workspace to the largest data drive (D:, E:, F:...)
+  if (process.platform === 'win32' && bestFree < 20 * 1024 ** 3 && typeof fs.statfsSync === 'function') {
+    for (const letter of ['D', 'E', 'F', 'G', 'H']) {
+      const rootPath = `${letter}:\\`;
+      try {
+        if (!fs.existsSync(rootPath)) continue;
+        const st = fs.statfsSync(rootPath);
+        const freeBytes = (st.bavail || 0) * (st.bsize || 4096);
+        if (freeBytes > bestFree && freeBytes > 10 * 1024 ** 3) {
+          const cand = path.join(rootPath, 'AI-Dubber-Studio-Temp');
+          fs.mkdirSync(cand, { recursive: true });
+          bestFree = freeBytes;
+          bestDir = cand;
+        }
+      } catch {}
+    }
+  }
+
+  fs.mkdirSync(bestDir, { recursive: true });
+  _cachedWorkRoot = bestDir;
+  return bestDir;
 }
 
 protocol.registerSchemesAsPrivileged([
@@ -73,27 +141,204 @@ function createWindow() {
     minWidth: 1120,
     minHeight: 720,
     icon: fs.existsSync(iconCandidate) ? iconCandidate : undefined,
-    backgroundColor: '#09090b',
+    backgroundColor: '#181a20',
     titleBarStyle: 'hidden',
     titleBarOverlay: {
-      color: '#09090b',
-      symbolColor: '#a1a1aa',
-      height: 40,
+      color: '#1f222b',
+      symbolColor: '#cfd6e3',
+      height: 44,
     },
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
       webSecurity: true,
+      devTools: !app.isPackaged,
     },
   });
 
+  // Block DevTools / Inspect shortcuts in packaged production .exe
+  if (app.isPackaged) {
+    mainWindow.webContents.on('before-input-event', (event, input) => {
+      if (
+        input.key === 'F12' ||
+        ((input.control || input.meta) && input.shift && ['I', 'J', 'C'].includes(input.key.toUpperCase()))
+      ) {
+        event.preventDefault();
+      }
+    });
+  }
+
+function fetchJsonHttps(url) {
+  return new Promise((resolve, reject) => {
+    const req = https.get(url, { timeout: 15000 }, (res) => {
+      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+        res.resume();
+        return fetchJsonHttps(res.headers.location).then(resolve, reject);
+      }
+      if (res.statusCode !== 200) {
+        res.resume();
+        return reject(new Error(`HTTP ${res.statusCode}`));
+      }
+      let body = '';
+      res.on('data', (c) => { body += c.toString('utf-8'); });
+      res.on('end', () => {
+        try { resolve(JSON.parse(body)); } catch (e) { reject(e); }
+      });
+    });
+    req.on('error', reject);
+    req.on('timeout', () => { req.destroy(new Error('Request timed out')); });
+  });
+}
+
+function downloadFileWithProgress(url, destPath, onProgress) {
+  return new Promise((resolve, reject) => {
+    fs.mkdirSync(path.dirname(destPath), { recursive: true });
+    const req = https.get(url, { timeout: 300000 }, (res) => {
+      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+        res.resume();
+        return downloadFileWithProgress(res.headers.location, destPath, onProgress).then(resolve, reject);
+      }
+      if (res.statusCode !== 200) {
+        res.resume();
+        return reject(new Error(`Download failed (HTTP ${res.statusCode})`));
+      }
+      const total = Number(res.headers['content-length'] || 0);
+      let received = 0;
+      const startTs = Date.now();
+      let lastReport = 0;
+      const out = fs.createWriteStream(destPath);
+      res.on('data', (chunk) => {
+        received += chunk.length;
+        const now = Date.now();
+        if (now - lastReport > 220 || (total > 0 && received >= total)) {
+          lastReport = now;
+          const elapsed = Math.max(0.2, (now - startTs) / 1000);
+          const mbps = (received / (1024 * 1024)) / elapsed;
+          const pct = total > 0 ? Math.min(99, (received / total) * 100) : 50;
+          onProgress && onProgress({ received, total, mbps, percent: pct });
+        }
+      });
+      res.pipe(out);
+      out.on('finish', () => out.close(() => resolve(destPath)));
+      out.on('error', (e) => { try { fs.unlinkSync(destPath); } catch {} reject(e); });
+    });
+    req.on('error', (e) => { try { fs.unlinkSync(destPath); } catch {} reject(e); });
+  });
+}
+
+async function ensureCloudEngineReady(win) {
+  const sendBoot = (payload) => {
+    if (win && !win.isDestroyed()) {
+      win.webContents.executeJavaScript(`window.__setBootstrapProgress && window.__setBootstrapProgress(${JSON.stringify(payload)})`).catch(() => {});
+    }
+  };
+
+  // If bundled full installer has dub_engine.exe inside resources/engine, skip cloud download
+  if (fs.existsSync(path.join(process.resourcesPath, 'engine', 'dub_engine.exe'))) {
+    return true;
+  }
+
+  const engineDir = getCloudEngineDir();
+  const verFile = path.join(engineDir, 'version.txt');
+  const localExe = path.join(engineDir, 'dub_engine.exe');
+  const localVer = fs.existsSync(verFile) ? fs.readFileSync(verFile, 'utf-8').trim() : '';
+
+  let manifest = null;
+  try {
+    manifest = await fetchJsonHttps(`${CLOUD_ENGINE_MANIFEST_URL}?t=${Date.now()}`);
+  } catch {
+    // Offline fallback: if engine already cached locally, launch immediately
+    if (fs.existsSync(localExe)) return true;
+  }
+
+  const remoteVer = String(manifest?.engineVersion || '').trim();
+  const packUrl = String(manifest?.url || '').trim();
+  if (fs.existsSync(localExe) && (!remoteVer || remoteVer === localVer)) {
+    return true;
+  }
+  if (!packUrl) {
+    return fs.existsSync(localExe);
+  }
+
+  await win.loadFile(path.join(__dirname, 'bootstrap.html'));
+  sendBoot({
+    status: localVer
+      ? `កំពុងអាប់ដេត AI Engine ពី Server (v${remoteVer})...`
+      : `កំពុងទាញយក AI Engine ពី AWS Cloud Server (តែម្តងដំបូងប៉ុណ្ណោះ)...`,
+    stage: `Cloud Engine v${remoteVer || '1.0'}`,
+    speed: 'កំពុងភ្ជាប់ Server...',
+    percent: 4,
+  });
+
+  const tmpArchive = path.join(app.getPath('userData'), 'cloud-engine-pack.tar.gz');
+  try {
+    await downloadFileWithProgress(packUrl, tmpArchive, ({ received, total, mbps, percent }) => {
+      const recMb = (received / (1024 * 1024)).toFixed(1);
+      const totMb = total > 0 ? (total / (1024 * 1024)).toFixed(1) : '?';
+      sendBoot({
+        speed: `${recMb} / ${totMb} MB (${mbps.toFixed(1)} MB/s)`,
+        percent: Math.round(percent * 0.85),
+        detail: 'ទាញយកពី AWS EC2 ដោយសុវត្ថិភាព — កុំបិទកម្មវិធី...',
+      });
+    });
+
+    sendBoot({
+      status: 'កំពុងដំឡើង AI Engine ចូលកុំព្យូទ័រ (ជិតរួចរាល់)...',
+      speed: 'Extracting Cloud Engine...',
+      percent: 90,
+      detail: 'កំពុងរៀបចំសំឡេង 33 តួអង្គ, 6 សំឡេងដុងហ័រ, Spleeter AI និង FFmpeg...',
+    });
+
+    fs.mkdirSync(engineDir, { recursive: true });
+    await new Promise((resolve, reject) => {
+      const tarProc = spawn('tar', ['-xzf', tmpArchive, '-C', engineDir], { windowsHide: true });
+      let errOut = '';
+      tarProc.stderr.on('data', (d) => { errOut += d.toString('utf-8'); });
+      tarProc.on('close', (code) => {
+        if (code === 0) resolve();
+        else reject(new Error(`Extract failed (code ${code}): ${errOut.slice(0, 200)}`));
+      });
+      tarProc.on('error', reject);
+    });
+
+    fs.writeFileSync(verFile, remoteVer || '1.0', 'utf-8');
+    try { fs.unlinkSync(tmpArchive); } catch {}
+
+    sendBoot({
+      status: 'រួចរាល់ 100%! កំពុងបើក AI Dubber Studio...',
+      speed: 'Ready!',
+      percent: 100,
+    });
+    return true;
+  } catch (err) {
+    try { fs.unlinkSync(tmpArchive); } catch {}
+    sendBoot({
+      status: 'មានបញ្ហាក្នុងការទាញយក AI Engine ពី Server',
+      error: err?.message || String(err),
+    });
+    return false;
+  }
+}
+
   if (isDev) {
     mainWindow.loadURL('http://localhost:5173').catch(() => {
-      mainWindow.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));
+      mainWindow.loadURL(CLOUD_APP_URL).catch(() => {
+        mainWindow.loadFile(path.join(__dirname, 'offline.html'));
+      });
     });
   } else {
-    mainWindow.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));
+    ensureCloudEngineReady(mainWindow).then((ok) => {
+      if (!ok || !mainWindow || mainWindow.isDestroyed()) return;
+      mainWindow.loadURL(CLOUD_APP_URL).catch(() => {
+        mainWindow.loadFile(path.join(__dirname, 'offline.html'));
+      });
+    });
+    mainWindow.webContents.on('did-fail-load', (_e, code) => {
+      if (code !== -3) {
+        mainWindow.loadFile(path.join(__dirname, 'offline.html'));
+      }
+    });
   }
 
   mainWindow.on('closed', () => {
@@ -101,81 +346,177 @@ function createWindow() {
   });
 }
 
+function getWorkerSpawnArgs() {
+  if (app.isPackaged) {
+    const bundledExe = path.join(getActiveEngineRoot(), 'dub_engine.exe');
+    return { exe: bundledExe, args: ['--worker'] };
+  }
+  const venvPy = path.join(__dirname, '..', 'engine', '.venv', 'Scripts', 'python.exe');
+  const pyExe = fs.existsSync(venvPy) ? venvPy : 'python';
+  const script = path.join(__dirname, '..', 'engine', 'dub_engine.py');
+  return { exe: pyExe, args: [script, '--worker'] };
+}
+
+function createPersistentWorker() {
+  const { exe, args } = getWorkerSpawnArgs();
+  const child = spawn(exe, args, {
+    windowsHide: true,
+    env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' },
+  });
+  activeChildren.add(child);
+
+  const worker = {
+    child,
+    buf: '',
+    currentJob: null,
+    idleTimer: null,
+    dead: false,
+  };
+
+  const cleanupWorker = (exitErr) => {
+    if (worker.dead) return;
+    worker.dead = true;
+    clearTimeout(worker.idleTimer);
+    activeChildren.delete(child);
+    heavyChildren.delete(child);
+    const idx = idleWorkers.indexOf(worker);
+    if (idx >= 0) idleWorkers.splice(idx, 1);
+    if (worker.currentJob) {
+      const job = worker.currentJob;
+      worker.currentJob = null;
+      job.reject(exitErr || new Error('Engine worker stopped unexpectedly'));
+    }
+  };
+
+  child.stdout.on('data', (chunk) => {
+    worker.buf += chunk.toString('utf-8');
+    const lines = worker.buf.split(/\r?\n/);
+    worker.buf = lines.pop() || '';
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      let msg = null;
+      try {
+        msg = JSON.parse(line);
+      } catch {
+        if (worker.currentJob && mainWindow && !mainWindow.isDestroyed()) {
+          const jid = worker.currentJob.jobId;
+          mainWindow.webContents.send('engine:event', jid ? { type: 'log', message: line, jobId: jid } : { type: 'log', message: line });
+        }
+        continue;
+      }
+
+      if (msg.type === 'worker_ready') continue;
+      const job = worker.currentJob;
+      if (!job) continue;
+
+      if (msg.type === 'result') {
+        job.resultData = msg.data;
+      } else if (msg.type === 'error') {
+        job.errorMsg = msg.message || 'Engine error';
+      } else if (msg.type === 'job_done') {
+        worker.currentJob = null;
+        heavyChildren.delete(child);
+        if (msg.ok && !job.errorMsg) {
+          job.resolve(job.resultData);
+        } else {
+          job.reject(new Error(job.errorMsg || 'Engine job failed'));
+        }
+        // Return warm worker to idle pool (cap at MAX_IDLE_WORKERS to keep RAM light)
+        if (!worker.dead && idleWorkers.length < MAX_IDLE_WORKERS) {
+          idleWorkers.push(worker);
+          worker.idleTimer = setTimeout(() => {
+            const i = idleWorkers.indexOf(worker);
+            if (i >= 0) idleWorkers.splice(i, 1);
+            if (!worker.currentJob && !worker.dead) {
+              worker.dead = true;
+              activeChildren.delete(child);
+              try { child.stdin.write(JSON.stringify({ command: '__exit__' }) + '\n'); } catch {}
+              setTimeout(() => { try { child.kill(); } catch {} }, 500);
+            }
+          }, WORKER_IDLE_TTL_MS);
+        } else if (!worker.dead) {
+          worker.dead = true;
+          activeChildren.delete(child);
+          try { child.stdin.write(JSON.stringify({ command: '__exit__' }) + '\n'); } catch {}
+          setTimeout(() => { try { child.kill(); } catch {} }, 500);
+        }
+      } else if (mainWindow && !mainWindow.isDestroyed()) {
+        const jid = job.jobId;
+        mainWindow.webContents.send('engine:event', jid ? { ...msg, jobId: jid } : msg);
+      }
+    }
+  });
+
+  child.stderr.on('data', (chunk) => {
+    const txt = chunk.toString('utf-8').trim();
+    if (txt && mainWindow && !mainWindow.isDestroyed()) {
+      const jid = worker.currentJob ? worker.currentJob.jobId : '';
+      mainWindow.webContents.send('engine:event', jid ? { type: 'log', message: txt, jobId: jid } : { type: 'log', message: txt });
+    }
+  });
+
+  child.on('close', (code) => {
+    cleanupWorker(new Error(worker.currentJob?.errorMsg || `Engine exited with code ${code}`));
+  });
+
+  child.on('error', (err) => {
+    cleanupWorker(err);
+  });
+
+  return worker;
+}
+
 function runEngine(command, payload = {}) {
   return new Promise((resolve, reject) => {
-    const tmpCfg = path.join(
-      os.tmpdir(),
-      `aidubber_${command}_${crypto.randomBytes(6).toString('hex')}.json`
-    );
+    const cpuCores = Math.max(1, (os.cpus() || []).length);
+    const activeCount = Math.max(1, heavyChildren.size + 1);
+    const safeBudget = Math.max(1, Math.min(3, Math.floor(Math.max(2, cpuCores * 0.45) / activeCount)));
 
     const fullPayload = {
       ...payload,
+      maxCpuThreads: payload.maxCpuThreads || safeBudget,
       ffmpeg: getFfmpegBin(),
       ffprobe: getFfprobeBin(),
     };
 
-    fs.writeFileSync(tmpCfg, JSON.stringify(fullPayload, null, 2), 'utf-8');
+    const jobId = payload && payload.jobId ? String(payload.jobId) : '';
+    const wid = crypto.randomBytes(6).toString('hex');
 
-    const { exe, args } = getEngineSpawnArgs(command, tmpCfg);
-    const child = spawn(exe, args, {
-      windowsHide: true,
-      env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' },
-    });
-
-    activeChild = child;
-    let buf = '';
-    let resultData = null;
-    let errorMsg = '';
-
-    child.stdout.on('data', (chunk) => {
-      buf += chunk.toString('utf-8');
-      const lines = buf.split(/\r?\n/);
-      buf = lines.pop() || '';
-      for (const line of lines) {
-        if (!line.trim()) continue;
-        try {
-          const msg = JSON.parse(line);
-          if (msg.type === 'result') {
-            resultData = msg.data;
-          } else if (msg.type === 'error') {
-            errorMsg = msg.message || 'Engine error';
-          } else if (mainWindow && !mainWindow.isDestroyed()) {
-            mainWindow.webContents.send('engine:event', msg);
-          }
-        } catch {
-          if (mainWindow && !mainWindow.isDestroyed()) {
-            mainWindow.webContents.send('engine:event', { type: 'log', message: line });
-          }
-        }
+    // Reuse an idle warm worker if available (0ms Python startup!), otherwise spawn one
+    let worker = null;
+    while (idleWorkers.length > 0) {
+      const cand = idleWorkers.pop();
+      clearTimeout(cand.idleTimer);
+      if (!cand.dead && cand.child && !cand.child.killed) {
+        worker = cand;
+        break;
       }
-    });
+    }
+    if (!worker) {
+      worker = createPersistentWorker();
+    }
 
-    child.stderr.on('data', (chunk) => {
-      const txt = chunk.toString('utf-8').trim();
-      if (txt && mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send('engine:event', { type: 'log', message: txt });
-      }
-    });
+    worker.currentJob = {
+      wid,
+      jobId,
+      command,
+      resultData: null,
+      errorMsg: '',
+      resolve,
+      reject,
+    };
 
-    child.on('close', (code) => {
-      if (activeChild === child) activeChild = null;
-      try {
-        fs.unlinkSync(tmpCfg);
-      } catch {}
-      if (code === 0 && !errorMsg) {
-        resolve(resultData);
-      } else {
-        reject(new Error(errorMsg || `Engine exited with code ${code}`));
-      }
-    });
+    if (HEAVY_COMMANDS.has(command)) {
+      heavyChildren.add(worker.child);
+    }
 
-    child.on('error', (err) => {
-      if (activeChild === child) activeChild = null;
-      try {
-        fs.unlinkSync(tmpCfg);
-      } catch {}
+    try {
+      worker.child.stdin.write(JSON.stringify({ wid, command, config: fullPayload }) + '\n');
+    } catch (err) {
+      worker.currentJob = null;
+      heavyChildren.delete(worker.child);
       reject(err);
-    });
+    }
   });
 }
 
@@ -246,9 +587,11 @@ app.whenReady().then(() => {
 });
 
 app.on('window-all-closed', () => {
-  if (activeChild) {
-    try { activeChild.kill(); } catch {}
+  for (const child of activeChildren) {
+    try { child.kill(); } catch {}
   }
+  activeChildren.clear();
+  heavyChildren.clear();
   if (process.platform !== 'darwin') app.quit();
 });
 
@@ -339,19 +682,27 @@ ipcMain.handle('cache:stats', async () => {
 });
 
 ipcMain.handle('cache:clear', async () => {
-  const root = getWorkRoot();
-  const before = getDirStats(root);
-  let entries = [];
-  try { entries = fs.readdirSync(root); } catch {}
-  for (const name of entries) {
-    // Preserve generated posters folder if any; wipe all temporary project/batch junk
-    if (name === 'posters') continue;
-    try {
-      fs.rmSync(path.join(root, name), { recursive: true, force: true });
-    } catch {}
+  const roots = Array.from(new Set([getWorkRoot(), path.join(app.getPath('userData'), 'workspace')]));
+  let freedBytes = 0;
+  let remainingBytes = 0;
+  let remainingFiles = 0;
+  for (const root of roots) {
+    if (!fs.existsSync(root)) continue;
+    const before = getDirStats(root);
+    let entries = [];
+    try { entries = fs.readdirSync(root); } catch {}
+    for (const name of entries) {
+      if (name === 'posters') continue;
+      try {
+        fs.rmSync(path.join(root, name), { recursive: true, force: true });
+      } catch {}
+    }
+    const after = getDirStats(root);
+    freedBytes += Math.max(0, before.totalBytes - after.totalBytes);
+    remainingBytes += after.totalBytes;
+    remainingFiles += after.fileCount;
   }
-  const after = getDirStats(root);
-  return { freedBytes: Math.max(0, before.totalBytes - after.totalBytes), remainingBytes: after.totalBytes, remainingFiles: after.fileCount };
+  return { freedBytes, remainingBytes, remainingFiles };
 });
 
 ipcMain.handle('dialog:openSrt', async () => {
@@ -359,6 +710,22 @@ ipcMain.handle('dialog:openSrt', async () => {
     title: 'Import SRT Subtitles',
     properties: ['openFile'],
     filters: [{ name: 'SubRip Subtitle', extensions: ['srt'] }],
+  });
+  if (res.canceled || !res.filePaths[0]) return null;
+  return {
+    path: res.filePaths[0],
+    content: fs.readFileSync(res.filePaths[0], 'utf-8'),
+  };
+});
+
+ipcMain.handle('dialog:openKeyPoolFile', async () => {
+  const res = await dialog.showOpenDialog(mainWindow, {
+    title: 'Import Gemini API Key Pool (JSON or TXT)',
+    properties: ['openFile'],
+    filters: [
+      { name: 'Pool Files (JSON / TXT)', extensions: ['json', 'txt'] },
+      { name: 'All Files', extensions: ['*'] },
+    ],
   });
   if (res.canceled || !res.filePaths[0]) return null;
   return {
@@ -386,6 +753,225 @@ ipcMain.handle('dialog:saveSrt', async (_e, { defaultName, content }) => {
   if (res.canceled || !res.filePath) return null;
   fs.writeFileSync(res.filePath, content, 'utf-8');
   return res.filePath;
+});
+
+ipcMain.handle('dialog:openAudio', async () => {
+  const res = await dialog.showOpenDialog(mainWindow, {
+    title: 'Select Reference Voice Audio / Video',
+    properties: ['openFile'],
+    filters: [
+      { name: 'Audio & Video Files', extensions: ['wav', 'mp3', 'm4a', 'ogg', 'flac', 'aac', 'mp4', 'mkv', 'mov'] },
+    ],
+  });
+  return res.canceled ? null : res.filePaths[0];
+});
+
+ipcMain.handle('voice:saveRecording', async (_e, { bytes, fileName }) => {
+  const clonesDir = path.join(app.getPath('userData'), 'voice_clones');
+  fs.mkdirSync(clonesDir, { recursive: true });
+  const safeName = String(fileName || `mic_${Date.now()}.webm`).replace(/[^a-zA-Z0-9._-]/g, '_');
+  const outPath = path.join(clonesDir, safeName);
+  fs.writeFileSync(outPath, Buffer.from(bytes));
+  return outPath;
+});
+
+function getVoiceProfilesDir() {
+  if (app.isPackaged) {
+    return path.join(getActiveEngineRoot(), 'voice-profiles');
+  }
+  return path.join(__dirname, '..', 'engine', 'voice-profiles');
+}
+
+ipcMain.handle('voices:listBundled', async () => {
+  try {
+    const dir = getVoiceProfilesDir();
+    const idxFile = path.join(dir, 'index.json');
+    if (!fs.existsSync(idxFile)) return [];
+    const items = JSON.parse(fs.readFileSync(idxFile, 'utf-8'));
+    return (Array.isArray(items) ? items : []).map((it) => {
+      const refPath = path.join(dir, String(it.file || ''));
+      return {
+        ...it,
+        id: it.voiceId || `vp:${it.id}`,
+        rawId: it.id,
+        refAudioPath: fs.existsSync(refPath) ? refPath : '',
+      };
+    });
+  } catch {
+    return [];
+  }
+});
+
+function getDonghuaProfilesDir() {
+  if (app.isPackaged) {
+    return path.join(getActiveEngineRoot(), 'donghua-profiles');
+  }
+  return path.join(__dirname, '..', 'engine', 'donghua-profiles');
+}
+
+ipcMain.handle('voices:listDonghua', async () => {
+  try {
+    const dir = getDonghuaProfilesDir();
+    const idxFile = path.join(dir, 'index.json');
+    if (!fs.existsSync(idxFile)) return [];
+    const items = JSON.parse(fs.readFileSync(idxFile, 'utf-8'));
+    return (Array.isArray(items) ? items : []).map((it) => {
+      const refPath = path.join(dir, String(it.file || ''));
+      return {
+        ...it,
+        id: it.voiceId || `dh:${it.id}`,
+        rawId: it.id,
+        refAudioPath: fs.existsSync(refPath) ? refPath : '',
+      };
+    });
+  } catch {
+    return [];
+  }
+});
+
+// Universal Local VoxCPM2 Server Management (for NVIDIA GPU PCs & CPU/Cloud fallback)
+let voxServerChild = null;
+let voxServerPort = 7860;
+let voxInstallRunning = false;
+
+function getVoxVenvPython() {
+  const userVenv = path.join(app.getPath('userData'), 'voxcpm2_venv', 'Scripts', 'python.exe');
+  if (fs.existsSync(userVenv)) return userVenv;
+  const devVenv = path.join(__dirname, '..', 'engine', 'voxcpm2_venv', 'Scripts', 'python.exe');
+  if (fs.existsSync(devVenv)) return devVenv;
+  return '';
+}
+
+function getVoxServerScript() {
+  if (app.isPackaged) {
+    const p1 = path.join(getActiveEngineRoot(), 'voxcpm2_server.py');
+    if (fs.existsSync(p1)) return p1;
+  }
+  return path.join(__dirname, '..', 'engine', 'voxcpm2_server.py');
+}
+
+ipcMain.handle('voxcpm2:status', async () => {
+  const pyExe = getVoxVenvPython();
+  const running = Boolean(voxServerChild && !voxServerChild.killed);
+  return {
+    installed: Boolean(pyExe),
+    running,
+    installing: voxInstallRunning,
+    url: running ? `http://127.0.0.1:${voxServerPort}` : '',
+    pythonPath: pyExe,
+  };
+});
+
+ipcMain.handle('voxcpm2:start', async (_e, { port = 7860 } = {}) => {
+  const pyExe = getVoxVenvPython();
+  if (!pyExe) {
+    throw new Error('VoxCPM2 runtime is not installed yet. Click "Install VoxCPM2 (NVIDIA GPU)" first, or paste a Cloud GPU URL.');
+  }
+  if (voxServerChild && !voxServerChild.killed) {
+    return { running: true, url: `http://127.0.0.1:${voxServerPort}` };
+  }
+  const script = getVoxServerScript();
+  if (!fs.existsSync(script)) {
+    throw new Error('voxcpm2_server.py not found.');
+  }
+  voxServerPort = Number(port) || 7860;
+  const child = spawn(pyExe, [script, '--host', '127.0.0.1', '--port', String(voxServerPort)], {
+    windowsHide: true,
+    env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' },
+  });
+  voxServerChild = child;
+  activeChildren.add(child);
+
+  const forward = (chunk) => {
+    const txt = chunk.toString('utf-8').trim();
+    if (txt && mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('engine:event', { type: 'log', message: `[VoxCPM2] ${txt}` });
+    }
+  };
+  child.stdout.on('data', forward);
+  child.stderr.on('data', forward);
+  child.on('close', () => {
+    activeChildren.delete(child);
+    if (voxServerChild === child) voxServerChild = null;
+  });
+
+  // Wait up to 8s for HTTP server to come up
+  await new Promise((r) => setTimeout(r, 1800));
+  return { running: Boolean(voxServerChild && !voxServerChild.killed), url: `http://127.0.0.1:${voxServerPort}` };
+});
+
+ipcMain.handle('voxcpm2:stop', async () => {
+  if (!voxServerChild) return { stopped: true };
+  try {
+    if (process.platform === 'win32' && voxServerChild.pid) {
+      spawn('taskkill', ['/pid', String(voxServerChild.pid), '/T', '/F'], { windowsHide: true });
+    } else {
+      voxServerChild.kill();
+    }
+  } catch {}
+  activeChildren.delete(voxServerChild);
+  voxServerChild = null;
+  return { stopped: true };
+});
+
+ipcMain.handle('voxcpm2:install', async (_e, { useCuda = true } = {}) => {
+  if (voxInstallRunning) throw new Error('VoxCPM2 installation is already in progress.');
+  voxInstallRunning = true;
+  const venvDir = path.join(app.getPath('userData'), 'voxcpm2_venv');
+  const basePy = fs.existsSync(path.join(__dirname, '..', 'engine', '.venv', 'Scripts', 'python.exe'))
+    ? path.join(__dirname, '..', 'engine', '.venv', 'Scripts', 'python.exe')
+    : 'python';
+
+  const sendLog = (msg) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('engine:event', { type: 'log', message: `[VoxCPM2 Setup] ${msg}` });
+    }
+  };
+
+  const execStep = (exe, args) =>
+    new Promise((resolve, reject) => {
+      const ch = spawn(exe, args, { windowsHide: true });
+      activeChildren.add(ch);
+      ch.stdout.on('data', (d) => sendLog(d.toString('utf-8').trim().slice(-240)));
+      ch.stderr.on('data', (d) => sendLog(d.toString('utf-8').trim().slice(-240)));
+      ch.on('close', (code) => {
+        activeChildren.delete(ch);
+        if (code === 0) resolve();
+        else reject(new Error(`Step exited with code ${code}`));
+      });
+      ch.on('error', (err) => {
+        activeChildren.delete(ch);
+        reject(err);
+      });
+    });
+
+  try {
+    sendLog('Creating isolated VoxCPM2 virtual environment...');
+    if (!fs.existsSync(path.join(venvDir, 'Scripts', 'python.exe'))) {
+      await execStep(basePy, ['-m', 'venv', venvDir]);
+    }
+    const vPy = path.join(venvDir, 'Scripts', 'python.exe');
+    sendLog(useCuda ? 'Installing PyTorch with NVIDIA CUDA GPU support...' : 'Installing PyTorch (CPU)...');
+    const torchArgs = useCuda
+      ? ['-m', 'pip', 'install', '--upgrade', 'torch', 'torchaudio', '--index-url', 'https://download.pytorch.org/whl/cu124']
+      : ['-m', 'pip', 'install', '--upgrade', 'torch', 'torchaudio'];
+    await execStep(vPy, torchArgs);
+    sendLog('Installing open-source VoxCPM2 (voxcpm) + soundfile...');
+    await execStep(vPy, ['-m', 'pip', 'install', '--upgrade', 'voxcpm', 'soundfile', 'numpy']);
+    sendLog('VoxCPM2 neural runtime installed successfully!');
+    return { installed: true, pythonPath: vPy };
+  } finally {
+    voxInstallRunning = false;
+  }
+});
+
+ipcMain.handle('dialog:openExe', async () => {
+  const res = await dialog.showOpenDialog(mainWindow, {
+    title: 'Select External Tool Executable (.exe)',
+    properties: ['openFile'],
+    filters: [{ name: 'Windows Executable', extensions: ['exe'] }],
+  });
+  return res.canceled ? null : res.filePaths[0];
 });
 
 ipcMain.handle('dialog:openFolder', async (_e, title) => {
@@ -474,13 +1060,147 @@ ipcMain.handle('shell:openExternal', async (_e, url) => {
   }
 });
 
+// Isolated persistent Google AI Studio Web Session window (1 separate partition per account)
+const webSessionWindows = new Map();
+
+async function openWebSessionWindow(safeId, label) {
+  const existing = webSessionWindows.get(safeId);
+  if (existing && !existing.isDestroyed()) {
+    if (existing.isMinimized()) existing.restore();
+    existing.focus();
+    return { sessionId: safeId, partition: `persist:gpool_${safeId}`, reused: true };
+  }
+
+  const partition = `persist:gpool_${safeId}`;
+  const win = new BrowserWindow({
+    width: 1120,
+    height: 780,
+    title: `Google AI Studio Session — ${label || safeId}`,
+    backgroundColor: '#09090b',
+    autoHideMenuBar: true,
+    webPreferences: {
+      partition,
+      contextIsolation: true,
+      nodeIntegration: false,
+      webSecurity: true,
+    },
+  });
+
+  webSessionWindows.set(safeId, win);
+  win.on('closed', () => {
+    webSessionWindows.delete(safeId);
+  });
+
+  await win.loadURL('https://aistudio.google.com/apikey');
+  return { sessionId: safeId, partition, reused: false };
+}
+
+function normalizeElectronCookie(raw) {
+  if (!raw || typeof raw !== 'object' || !raw.name || raw.value === undefined || raw.value === null) {
+    return null;
+  }
+  const name = String(raw.name);
+  const value = String(raw.value);
+  const rawDomain = String(raw.domain || '.google.com').trim();
+  const cleanHost = rawDomain.replace(/^\./, '') || 'google.com';
+  const cookiePath = String(raw.path || '/').startsWith('/') ? String(raw.path || '/') : `/${raw.path}`;
+
+  const rawSameSite = raw.sameSite ? String(raw.sameSite).toLowerCase() : '';
+  let sameSite = 'unspecified';
+  if (rawSameSite === 'no_restriction' || rawSameSite === 'none') sameSite = 'no_restriction';
+  else if (rawSameSite === 'lax') sameSite = 'lax';
+  else if (rawSameSite === 'strict') sameSite = 'strict';
+
+  const mustSecure =
+    Boolean(raw.secure) ||
+    sameSite === 'no_restriction' ||
+    name.startsWith('__Secure-') ||
+    name.startsWith('__Host-');
+
+  const scheme = mustSecure ? 'https' : 'http';
+  const details = {
+    url: `${scheme}://${cleanHost}${cookiePath}`,
+    name,
+    value,
+    path: cookiePath,
+    secure: mustSecure,
+    httpOnly: Boolean(raw.httpOnly),
+    sameSite,
+  };
+
+  // Host-only cookies must omit `domain` in Electron's cookies.set()
+  if (!raw.hostOnly && rawDomain.startsWith('.')) {
+    details.domain = rawDomain;
+  } else if (!raw.hostOnly && rawDomain && !name.startsWith('__Host-')) {
+    details.domain = rawDomain;
+  }
+
+  if (!raw.session && typeof raw.expirationDate === 'number' && Number.isFinite(raw.expirationDate) && raw.expirationDate > 0) {
+    details.expirationDate = raw.expirationDate;
+  }
+
+  return details;
+}
+
+ipcMain.handle('pool:openWebSession', async (_e, { sessionId, label }) => {
+  const safeId = String(sessionId || `web_${Date.now()}`).replace(/[^a-zA-Z0-9_-]/g, '');
+  return openWebSessionWindow(safeId, label);
+});
+
+ipcMain.handle('pool:importCookieSession', async (_e, { sessionId, label, cookies, openWindow = true }) => {
+  const safeId = String(sessionId || `web_${Date.now()}`).replace(/[^a-zA-Z0-9_-]/g, '');
+  const list = Array.isArray(cookies) ? cookies : [];
+  if (list.length === 0) {
+    throw new Error('No cookies provided for session import.');
+  }
+
+  const partition = `persist:gpool_${safeId}`;
+  const ses = session.fromPartition(partition);
+  let setCount = 0;
+  let failedCount = 0;
+  const errors = [];
+
+  for (const rawCookie of list) {
+    const details = normalizeElectronCookie(rawCookie);
+    if (!details) {
+      failedCount++;
+      continue;
+    }
+    try {
+      await ses.cookies.set(details);
+      setCount++;
+    } catch (err) {
+      failedCount++;
+      if (errors.length < 5) {
+        errors.push(`${details.name}: ${err?.message || String(err)}`);
+      }
+    }
+  }
+
+  await ses.cookies.flushStore();
+
+  let winInfo = null;
+  if (openWindow) {
+    winInfo = await openWebSessionWindow(safeId, label);
+  }
+
+  return {
+    sessionId: safeId,
+    partition,
+    setCount,
+    failedCount,
+    errors,
+    opened: Boolean(winInfo),
+  };
+});
+
 ipcMain.handle('window:setTheme', async (_e, theme) => {
   if (mainWindow && !mainWindow.isDestroyed() && typeof mainWindow.setTitleBarOverlay === 'function') {
     const isLight = theme === 'light';
     mainWindow.setTitleBarOverlay({
-      color: isLight ? '#ffffff' : '#09090b',
-      symbolColor: isLight ? '#334155' : '#a1a1aa',
-      height: 40,
+      color: isLight ? '#d8dee9' : '#1f222b',
+      symbolColor: isLight ? '#1e293b' : '#cfd6e3',
+      height: 44,
     });
   }
   return true;
@@ -597,8 +1317,32 @@ ipcMain.handle('settings:load', async () => {
 });
 
 ipcMain.handle('settings:save', async (_e, settings) => {
-  fs.writeFileSync(getSettingsPath(), JSON.stringify(settings, null, 2), 'utf-8');
+  const p = getSettingsPath();
+  fs.mkdirSync(path.dirname(p), { recursive: true });
+  const tmp = `${p}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(settings, null, 2), 'utf-8');
+  fs.renameSync(tmp, p);
   return true;
+});
+
+ipcMain.handle('system:specs', async () => {
+  const cpuCores = Math.max(1, (os.cpus() || []).length);
+  const totalRamGb = Math.round((os.totalmem() / (1024 ** 3)) * 10) / 10;
+  // Local Offline mode uses heavy CPU/RAM -> strictly cap at 1-2 to prevent overheating & shutdowns
+  let recommendedLocalConcurrency = 1;
+  if (totalRamGb >= 24 && cpuCores >= 12) recommendedLocalConcurrency = 2;
+  // Cloud Turbo Online mode runs STT + Translation + TTS over the internet (~5% local CPU) -> safe at 4-10x!
+  let recommendedCloudConcurrency = 4;
+  if (totalRamGb >= 14 && cpuCores >= 8) recommendedCloudConcurrency = 8;
+  else if (totalRamGb >= 8 && cpuCores >= 4) recommendedCloudConcurrency = 5;
+  else recommendedCloudConcurrency = 3;
+  return {
+    cpuCores,
+    totalRamGb,
+    recommendedConcurrency: recommendedCloudConcurrency,
+    recommendedCloudConcurrency,
+    recommendedLocalConcurrency,
+  };
 });
 
 ipcMain.handle('engine:createWorkDir', async (_e, projectId) => {
@@ -607,15 +1351,194 @@ ipcMain.handle('engine:createWorkDir', async (_e, projectId) => {
   return dir;
 });
 
+// ===== Online Auto-Updater (GitHub Releases / Generic HTTPS Server via electron-updater) =====
+let _updaterInit = false;
+let _autoUpdater = null;
+
+function sendUpdateEvent(payload) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('update:event', payload);
+  }
+}
+
+function getAutoUpdater() {
+  if (_autoUpdater) return _autoUpdater;
+  try {
+    const mod = require('electron-updater');
+    _autoUpdater = mod.autoUpdater;
+    _autoUpdater.autoDownload = false;
+    _autoUpdater.autoInstallOnAppQuit = true;
+    _autoUpdater.allowPrerelease = false;
+    if (!_updaterInit) {
+      _updaterInit = true;
+      _autoUpdater.on('checking-for-update', () => {
+        sendUpdateEvent({ status: 'checking', message: 'Checking GitHub Releases for updates...' });
+      });
+      _autoUpdater.on('update-available', (info) => {
+        sendUpdateEvent({
+          status: 'available',
+          version: info?.version || '',
+          releaseDate: info?.releaseDate || '',
+          releaseNotes: typeof info?.releaseNotes === 'string' ? info.releaseNotes : '',
+          message: `New version v${info?.version || ''} is available!`,
+        });
+      });
+      _autoUpdater.on('update-not-available', (info) => {
+        sendUpdateEvent({
+          status: 'not-available',
+          version: info?.version || app.getVersion(),
+          message: `You are on the latest version (v${app.getVersion()}).`,
+        });
+      });
+      _autoUpdater.on('download-progress', (p) => {
+        sendUpdateEvent({
+          status: 'downloading',
+          percent: Math.round(p?.percent || 0),
+          bytesPerSecond: p?.bytesPerSecond || 0,
+          transferred: p?.transferred || 0,
+          total: p?.total || 0,
+          message: `Downloading update... ${Math.round(p?.percent || 0)}%`,
+        });
+      });
+      _autoUpdater.on('update-downloaded', (info) => {
+        sendUpdateEvent({
+          status: 'downloaded',
+          version: info?.version || '',
+          message: `Update v${info?.version || ''} downloaded! Click Restart & Install.`,
+        });
+      });
+      _autoUpdater.on('error', (err) => {
+        sendUpdateEvent({
+          status: 'error',
+          message: err?.message || String(err),
+        });
+      });
+    }
+    return _autoUpdater;
+  } catch (err) {
+    return null;
+  }
+}
+
+function applyUpdateFeedSource(updater, source) {
+  const raw = String(source || '').trim();
+  if (!raw) return;
+  if (/^https?:\/\//i.test(raw)) {
+    updater.setFeedURL({ provider: 'generic', url: raw.replace(/\/+$/, '') });
+  } else if (raw.includes('/')) {
+    const [owner, repo] = raw.replace(/^github:/i, '').split('/').map((s) => s.trim());
+    if (owner && repo) {
+      updater.setFeedURL({ provider: 'github', owner, repo, releaseType: 'release' });
+    }
+  }
+}
+
+ipcMain.handle('update:getVersion', async () => app.getVersion());
+
+ipcMain.handle('update:check', async (_e, customSource) => {
+  const updater = getAutoUpdater();
+  if (!updater) {
+    return { ok: false, error: 'electron-updater module not available.' };
+  }
+  if (!app.isPackaged) {
+    sendUpdateEvent({
+      status: 'not-available',
+      version: app.getVersion(),
+      message: `Dev mode (v${app.getVersion()}). Online auto-update runs automatically in installed .exe.`,
+    });
+    return { ok: true, devMode: true, version: app.getVersion() };
+  }
+  try {
+    let feed = String(customSource || '').trim();
+    if (!feed) {
+      try {
+        const sPath = getSettingsPath();
+        if (fs.existsSync(sPath)) {
+          const st = JSON.parse(fs.readFileSync(sPath, 'utf-8'));
+          feed = String(st.updateRepo || '').trim();
+        }
+      } catch {}
+    }
+    if (feed) applyUpdateFeedSource(updater, feed);
+    const res = await updater.checkForUpdates();
+    return { ok: true, version: res?.updateInfo?.version || app.getVersion() };
+  } catch (err) {
+    const msg = err?.message || String(err);
+    sendUpdateEvent({ status: 'error', message: msg });
+    return { ok: false, error: msg };
+  }
+});
+
+ipcMain.handle('update:download', async () => {
+  const updater = getAutoUpdater();
+  if (!updater || !app.isPackaged) return { ok: false, error: 'Only available in installed .exe' };
+  try {
+    await updater.downloadUpdate();
+    return { ok: true };
+  } catch (err) {
+    const msg = err?.message || String(err);
+    sendUpdateEvent({ status: 'error', message: msg });
+    return { ok: false, error: msg };
+  }
+});
+
+ipcMain.handle('update:install', async () => {
+  const updater = getAutoUpdater();
+  if (!updater || !app.isPackaged) return false;
+  setImmediate(() => {
+    try {
+      updater.quitAndInstall(false, true);
+    } catch {}
+  });
+  return true;
+});
+
+// Silent auto-check 7s after launch in installed .exe
+app.whenReady().then(() => {
+  if (app.isPackaged) {
+    setTimeout(() => {
+      try {
+        const updater = getAutoUpdater();
+        if (!updater) return;
+        let feed = '';
+        try {
+          const sPath = getSettingsPath();
+          if (fs.existsSync(sPath)) {
+            const st = JSON.parse(fs.readFileSync(sPath, 'utf-8'));
+            feed = String(st.updateRepo || '').trim();
+          }
+        } catch {}
+        if (feed) applyUpdateFeedSource(updater, feed);
+        updater.checkForUpdates().catch(() => {});
+      } catch {}
+    }, 7000);
+  }
+});
+
 ipcMain.handle('engine:run', async (_e, { command, payload }) => {
-  return runEngine(command, payload);
+  try {
+    const data = await runEngine(command, payload);
+    return { __ok: true, data };
+  } catch (err) {
+    return { __ok: false, error: err?.message || String(err) };
+  }
 });
 
 ipcMain.handle('engine:cancel', async () => {
-  if (activeChild) {
-    try { activeChild.kill(); } catch {}
-    activeChild = null;
-    return true;
+  const targets = heavyChildren.size > 0 ? Array.from(heavyChildren) : Array.from(activeChildren);
+  if (targets.length === 0) return false;
+  for (const child of targets) {
+    try {
+      if (process.platform === 'win32' && child.pid) {
+        spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true });
+      } else {
+        child.kill();
+      }
+    } catch {
+      try { child.kill(); } catch {}
+    }
+    activeChildren.delete(child);
+    heavyChildren.delete(child);
   }
-  return false;
+  return true;
 });

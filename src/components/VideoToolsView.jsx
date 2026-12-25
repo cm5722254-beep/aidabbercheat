@@ -77,9 +77,12 @@ export default function VideoToolsView({ progress, onAddLog, onExportAdded }) {
       });
       setMergeResult(res);
       onExportAdded?.({
+        id: `local_${Date.now()}`,
         name: outPath.split(/[\\/]/).pop(),
         outputPath: res.outputPath,
         srtPath: '',
+        targetLang: 'merged',
+        segmentsCount: res.count || mergeFiles.length,
         timestamp: new Date().toLocaleTimeString(),
       });
       onAddLog?.(`Merged ${res.count} videos -> ${res.outputPath} (${formatTime(res.duration)})`);

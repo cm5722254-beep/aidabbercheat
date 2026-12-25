@@ -1,4 +1,4 @@
-import React, { useState, useRef, useMemo } from 'react';
+import React, { useState, useRef, useMemo, useEffect } from 'react';
 import {
   FolderInput,
   FolderOutput,
@@ -17,14 +17,34 @@ import {
   Trash2,
   ChevronLeft,
   ChevronRight,
+  Copy,
+  X,
+  RefreshCw,
+  Globe,
+  Cpu,
+  Zap,
+  AlertTriangle,
+  AudioWaveform,
+  BookOpen,
+  EyeOff,
+  Shield,
 } from 'lucide-react';
 import { TARGET_LANGUAGES, VOICE_CATALOG, formatBytes } from '../data/voices';
 
 const PAGE_SIZE = 100;
+const BATCH_PREFS_KEY = 'aidubber_batch_prefs_v1';
+
+function cleanErrorMessage(err) {
+  const raw = typeof err === 'string' ? err : err?.message || 'Unknown error';
+  return raw.replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/i, '').trim() || 'Unknown error';
+}
 
 export default function BatchView({
   settings,
   onChangeSettings,
+  envInfo,
+  bundledVoices = [],
+  donghuaVoices = [],
   bgmVolume,
   dubVolume,
   burnSubtitles,
@@ -32,18 +52,45 @@ export default function BatchView({
   progress,
   onAddLog,
   onExportAdded,
+  externalFolder,
+  externalAutoStart,
+  onExternalFolderHandled,
+  onOpenSeriesMemory,
 }) {
-  const [inputDir, setInputDir] = useState('');
-  const [outputDir, setOutputDir] = useState('');
-  const [recursive, setRecursive] = useState(true);
-  const [autoResume, setAutoResume] = useState(true);
-  const [cleanupTemp, setCleanupTemp] = useState(true);
+  const loadSavedPrefs = () => {
+    try {
+      return JSON.parse(localStorage.getItem(BATCH_PREFS_KEY) || '{}');
+    } catch {
+      return {};
+    }
+  };
+  const savedPrefs = useMemo(loadSavedPrefs, []);
+
+  const [inputDir, setInputDir] = useState(savedPrefs.inputDir || '');
+  const [outputDir, setOutputDir] = useState(savedPrefs.outputDir || '');
+  const [recursive, setRecursive] = useState(savedPrefs.recursive !== false);
+  const [autoResume, setAutoResume] = useState(savedPrefs.autoResume !== false);
+  const [cleanupTemp, setCleanupTemp] = useState(savedPrefs.cleanupTemp !== false);
+  const [concurrencyMode, setConcurrencyMode] = useState(savedPrefs.concurrencyMode || 'auto');
+  const [customConcurrency, setCustomConcurrency] = useState(
+    Math.max(1, Math.min(200, Number(savedPrefs.customConcurrency) || 4))
+  );
+  const [sysSpecs, setSysSpecs] = useState({
+    cpuCores: 4,
+    totalRamGb: 8,
+    recommendedConcurrency: 5,
+    recommendedCloudConcurrency: 5,
+    recommendedLocalConcurrency: 1,
+  });
 
   const [items, setItems] = useState([]);
   const [scanning, setScanning] = useState(false);
+  const [scanError, setScanError] = useState('');
   const [running, setRunning] = useState(false);
   const [pauseRequested, setPauseRequested] = useState(false);
-  const [activeIdx, setActiveIdx] = useState(-1);
+  const [activeJobs, setActiveJobs] = useState({}); // { [itemIndex]: { percent, message, relPath, index } }
+  const [errorModalItem, setErrorModalItem] = useState(null);
+  const [copiedErr, setCopiedErr] = useState(false);
 
   const [filterStatus, setFilterStatus] = useState('all');
   const [search, setSearch] = useState('');
@@ -53,10 +100,85 @@ export default function BatchView({
 
   const stopRef = useRef(false);
   const pauseRef = useRef(false);
+  const itemsRef = useRef(items);
+  itemsRef.current = items;
+
+  useEffect(() => {
+    window.studioAPI?.getSystemSpecs?.().then((sp) => {
+      if (sp && sp.cpuCores) setSysSpecs(sp);
+    }).catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    const api = window.studioAPI;
+    if (!api?.onEngineEvent) return;
+    const unsub = api.onEngineEvent((evt) => {
+      if (evt.type !== 'progress' || !evt.jobId || !String(evt.jobId).startsWith('batch_')) return;
+      setActiveJobs((prev) => {
+        const cur = prev[evt.jobId];
+        if (!cur) return prev;
+        const rawPct = typeof evt.percent === 'number' ? Math.max(0, Math.min(100, evt.percent)) : 0;
+        const st = String(evt.stage || '');
+        // Map each pipeline stage to true monotonic 0% -> 100% episode progress so bars NEVER stall or jump backwards!
+        let mappedPct = cur.percent;
+        if (st === 'wait') mappedPct = Math.max(cur.percent, 8);
+        else if (st === 'separate') mappedPct = Math.round(4 + (rawPct / 100) * 18); // 4% -> 22%
+        else if (st === 'cloud' || st === 'transcribe' || st === 'translate') mappedPct = Math.round(22 + (rawPct / 100) * 33); // 22% -> 55%
+        else if (st === 'tts') mappedPct = Math.round(55 + (rawPct / 100) * 30); // 55% -> 85%
+        else if (st === 'export') mappedPct = Math.round(85 + (rawPct / 100) * 14); // 85% -> 99%
+        else if (typeof evt.percent === 'number') mappedPct = Math.max(cur.percent, rawPct);
+
+        return {
+          ...prev,
+          [evt.jobId]: {
+            ...cur,
+            percent: Math.max(cur.percent, Math.min(99, mappedPct)),
+            message: evt.message || cur.message,
+          },
+        };
+      });
+    });
+    return () => unsub && unsub();
+  }, []);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        BATCH_PREFS_KEY,
+        JSON.stringify({
+          inputDir,
+          outputDir,
+          recursive,
+          autoResume,
+          cleanupTemp,
+          concurrencyMode,
+          customConcurrency,
+        })
+      );
+    } catch {}
+  }, [inputDir, outputDir, recursive, autoResume, cleanupTemp, concurrencyMode, customConcurrency]);
+
+  const execMode = settings.executionMode || 'cloud_turbo';
+  const isCloudMode = execMode === 'cloud_turbo' || execMode === 'cloud_hq';
+
+  const autoRecommendedForMode = isCloudMode
+    ? Math.max(2, Number(sysSpecs.recommendedCloudConcurrency || sysSpecs.recommendedConcurrency) || 5)
+    : Math.max(1, Number(sysSpecs.recommendedLocalConcurrency) || 1);
+
+  const effectiveConcurrency = useMemo(() => {
+    if (concurrencyMode === 'auto') return autoRecommendedForMode;
+    if (concurrencyMode === 'custom') return Math.max(1, Math.min(50, Number(customConcurrency) || 1));
+    return Math.max(1, Math.min(50, Number(concurrencyMode) || 1));
+  }, [concurrencyMode, customConcurrency, autoRecommendedForMode]);
+
+  const safeMaxRecommended = isCloudMode
+    ? Math.max(6, Math.min(16, sysSpecs.cpuCores))
+    : Math.max(1, Math.min(2, Math.floor((sysSpecs.totalRamGb || 8) / 8)));
 
   const scan = async (inDir, outDir, rec, lang) => {
     if (!inDir || !window.studioAPI) return;
     setScanning(true);
+    setScanError('');
     try {
       const resolvedOut = outDir || `${inDir}_Dubbed_${lang}`;
       if (!outDir) setOutputDir(resolvedOut);
@@ -66,21 +188,48 @@ export default function BatchView({
         recursive: rec,
         targetLang: lang,
       });
-      setItems(
-        scanned.map((f) => ({
-          ...f,
-          status: f.alreadyDone && autoResume ? 'skipped' : 'pending',
-          segmentsCount: 0,
-          elapsedSec: 0,
-          error: '',
-        }))
-      );
+      const mapped = (scanned || []).map((f) => ({
+        ...f,
+        status: f.alreadyDone && autoResume ? 'skipped' : 'pending',
+        segmentsCount: 0,
+        elapsedSec: 0,
+        error: '',
+      }));
+      itemsRef.current = mapped;
+      setItems(mapped);
       setPage(1);
-      onAddLog(`Batch scan complete: ${scanned.length} video(s) found in ${inDir}`);
+      onAddLog(`Batch scan complete: ${mapped.length} video(s) found in ${inDir}`);
+      return mapped;
+    } catch (err) {
+      const msg = cleanErrorMessage(err);
+      setScanError(`Failed to scan folder: ${msg}`);
+      onAddLog(`Batch scan failed: ${msg}`);
+      return [];
     } finally {
       setScanning(false);
     }
   };
+
+  useEffect(() => {
+    if (!externalFolder) return;
+    if (running) {
+      setScanError('Batch is currently running — pause or stop before switching folders.');
+      onExternalFolderHandled?.();
+      return;
+    }
+    const defaultOut = `${externalFolder}_Dubbed_${settings.targetLang}`;
+    setInputDir(externalFolder);
+    setOutputDir(defaultOut);
+    const shouldAutoStart = Boolean(externalAutoStart);
+    onExternalFolderHandled?.();
+    (async () => {
+      const scannedItems = await scan(externalFolder, defaultOut, recursive, settings.targetLang);
+      if (shouldAutoStart && scannedItems.some((it) => it.status === 'pending')) {
+        onAddLog('Auto-Dub Pipeline: Starting batch dubbing automatically...');
+        runQueue(false);
+      }
+    })();
+  }, [externalFolder]);
 
   const handlePickInput = async () => {
     const dir = await window.studioAPI?.openFolder('Select Input Folder (Episodes)');
@@ -101,14 +250,15 @@ export default function BatchView({
   };
 
   const runQueue = async (retryFailedOnly = false) => {
-    if (!items.length || running || !window.studioAPI) return;
+    if (!itemsRef.current.length || running || !window.studioAPI) return;
     stopRef.current = false;
     pauseRef.current = false;
     setPauseRequested(false);
     setRunning(true);
+    setActiveJobs({});
 
     // Prepare snapshot of items to process
-    let working = items.map((it) => {
+    const working = itemsRef.current.map((it) => {
       if (retryFailedOnly) {
         return it.status === 'failed' ? { ...it, status: 'pending', error: '' } : it;
       }
@@ -120,88 +270,184 @@ export default function BatchView({
     });
     setItems(working);
 
-    let completedDurSum = 0;
-    let completedCount = 0;
-
+    const pendingIndices = [];
     for (let i = 0; i < working.length; i++) {
-      if (stopRef.current || pauseRef.current) break;
-      const item = working[i];
-      if (item.status !== 'pending') continue;
-
-      setActiveIdx(i);
-      working = working.map((x, idx) => (idx === i ? { ...x, status: 'running', error: '' } : x));
-      setItems(working);
-      onAddLog(`[Batch ${item.index}/${working.length}] Starting: ${item.relPath}`);
-
-      try {
-        const workDir = await window.studioAPI.createWorkDir(`batch_ep_${item.index}_${Date.now()}`);
-        const res = await window.studioAPI.runEngine('dub_episode', {
-          inputPath: item.inputPath,
-          outputPath: item.outputPath,
-          workDir,
-          cleanupTemp,
-          separateMode: settings.separateMode,
-          whisperModel: settings.whisperModel,
-          translationProvider: settings.translationProvider,
-          targetLang: settings.targetLang,
-          dialogueStyle: settings.dialogueStyle || 'drama',
-          expressiveActing: settings.expressiveActing !== false,
-          defaultVoice: settings.defaultVoice,
-          autoSync: settings.autoSync,
-          maxSpeed: settings.maxSpeed,
-          geminiApiKey: settings.geminiApiKey,
-          geminiApiKeys: settings.geminiKeys || [],
-          geminiModel: settings.geminiModel,
-          ollamaUrl: settings.ollamaUrl,
-          ollamaModel: settings.ollamaModel,
-          bgmVolume,
-          dubVolume,
-          burnSubtitles,
-          exportSrt,
-          subtitleStyle: settings.subtitleStyle,
-          videoEffects: settings.videoEffects,
-          branding: settings.branding,
-        });
-
-        completedDurSum += Number(res.elapsedSec || 0);
-        completedCount += 1;
-        setAvgSecPerEp(completedDurSum / completedCount);
-
-        working = working.map((x, idx) =>
-          idx === i
-            ? {
-                ...x,
-                status: 'done',
-                alreadyDone: true,
-                segmentsCount: res.segmentsCount || 0,
-                elapsedSec: res.elapsedSec || 0,
-                error: '',
-              }
-            : x
-        );
-        setItems(working);
-        onExportAdded?.({
-          name: item.outputPath.split(/[\\/]/).pop(),
-          outputPath: res.outputPath,
-          srtPath: res.srtPath,
-          timestamp: new Date().toLocaleTimeString(),
-        });
-        onAddLog(`[Batch ${item.index}/${working.length}] Done (${res.segmentsCount} lines, ${res.elapsedSec}s)`);
-      } catch (err) {
-        if (stopRef.current) {
-          working = working.map((x, idx) => (idx === i ? { ...x, status: 'pending', error: 'Cancelled' } : x));
-          setItems(working);
-          break;
-        }
-        working = working.map((x, idx) =>
-          idx === i ? { ...x, status: 'failed', error: err.message || 'Unknown error' } : x
-        );
-        setItems(working);
-        onAddLog(`[Batch ${item.index}/${working.length}] FAILED: ${err.message}`);
-      }
+      if (working[i].status === 'pending') pendingIndices.push(i);
     }
 
-    setActiveIdx(-1);
+    const workerCount = Math.min(effectiveConcurrency, pendingIndices.length);
+    if (workerCount === 0) {
+      setRunning(false);
+      return;
+    }
+
+    onAddLog(
+      `Batch started: ${pendingIndices.length} episode(s), ${workerCount} parallel worker(s) (mode: ${concurrencyMode}, engine: ${settings.translationProvider || 'free'})`
+    );
+
+    let pointer = 0;
+    let completedDurSum = 0;
+    let completedCount = 0;
+    const failedIndices = new Set();
+
+    const processEpisode = async (i, pTag, maxAttempts = 3) => {
+      const item = working[i];
+      const jobId = `batch_${item.index}_${Date.now()}_${pTag}`;
+
+      setItems((prev) =>
+        prev.map((x, idx) => (idx === i ? { ...x, status: 'running', error: '' } : x))
+      );
+      setActiveJobs((prev) => ({
+        ...prev,
+        [jobId]: { index: item.index, relPath: item.relPath, percent: 2, message: 'Starting...' },
+      }));
+      onAddLog(`[Batch ${item.index}/${working.length}] Starting: ${item.relPath} (Engine: ${settings.translationProvider || 'free'})`);
+
+      let lastErrMsg = '';
+      for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        if (stopRef.current) break;
+        if (attempt > 1) {
+          const waitMs = attempt === 2 ? 3500 : 7500;
+          setActiveJobs((prev) => ({
+            ...prev,
+            [jobId]: {
+              index: item.index,
+              relPath: item.relPath,
+              percent: 5,
+              message: `Auto-retrying (${attempt}/${maxAttempts})...`,
+            },
+          }));
+          onAddLog(`[Batch ${item.index}/${working.length}] Auto-retry ${attempt}/${maxAttempts} after ${Math.round(waitMs / 1000)}s (${lastErrMsg})`);
+          await new Promise((r) => setTimeout(r, waitMs));
+          if (stopRef.current) break;
+        }
+
+        try {
+          const workDir = await window.studioAPI.createWorkDir(`batch_ep_${item.index}_${Date.now()}_${pTag}_a${attempt}`);
+          const res = await window.studioAPI.runEngine('dub_episode', {
+            jobId,
+            inputPath: item.inputPath,
+            outputPath: item.outputPath,
+            seriesMemoryPath: outputDir ? `${outputDir}\\.aidubber_series_cast.json` : '',
+            visionFaceOcr: settings.visionFaceOcr !== false,
+            workDir,
+            cleanupTemp,
+            executionMode: settings.executionMode || 'cloud_turbo',
+            useGpuEncoder: settings.useGpuEncoder !== false,
+            separateMode: settings.separateMode === 'ai' ? 'ai' : 'spleeter',
+            whisperModel: settings.whisperModel,
+            translationProvider: settings.translationProvider,
+            targetLang: settings.targetLang,
+            dialogueStyle: settings.dialogueStyle || 'drama',
+            glossary: settings.glossary || '',
+            expressiveActing: settings.expressiveActing !== false,
+            defaultVoice: settings.defaultVoice,
+            clonedVoices: settings.clonedVoices || [],
+            voxcpm2ServerUrl: settings.voxcpm2ServerUrl || '',
+            autoSync: settings.autoSync,
+            maxSpeed: settings.maxSpeed,
+            geminiApiKey: settings.geminiApiKey,
+            geminiApiKeys: settings.geminiKeys || [],
+            startKeyIndex: (item.index - 1) + (attempt - 1) * 3,
+            geminiModel: settings.geminiModel,
+            ollamaUrl: settings.ollamaUrl,
+            ollamaModel: settings.ollamaModel,
+            bgmVolume,
+            dubVolume,
+            voiceReverb: settings.voiceReverb || 'cinema_room',
+            burnSubtitles,
+            exportSrt,
+            subtitleStyle: settings.subtitleStyle,
+            videoEffects: settings.videoEffects,
+            branding: settings.branding,
+          });
+
+          completedDurSum += Number(res.elapsedSec || 0);
+          completedCount += 1;
+          setAvgSecPerEp(completedDurSum / completedCount);
+          failedIndices.delete(i);
+
+          setItems((prev) =>
+            prev.map((x, idx) =>
+              idx === i
+                ? {
+                    ...x,
+                    status: 'done',
+                    alreadyDone: true,
+                    segmentsCount: res.segmentsCount || 0,
+                    elapsedSec: res.elapsedSec || 0,
+                    error: '',
+                  }
+                : x
+            )
+          );
+          onExportAdded?.({
+            id: `local_${Date.now()}_${item.index}`,
+            name: item.outputPath.split(/[\\/]/).pop(),
+            outputPath: res.outputPath,
+            srtPath: res.srtPath,
+            targetLang: settings.targetLang,
+            segmentsCount: res.segmentsCount || 0,
+            timestamp: new Date().toLocaleTimeString(),
+          });
+          onAddLog(`[Batch ${item.index}/${working.length}] Done (${res.segmentsCount} lines, ${res.elapsedSec}s)`);
+          lastErrMsg = '';
+          break;
+        } catch (err) {
+          lastErrMsg = cleanErrorMessage(err);
+          if (stopRef.current) {
+            setItems((prev) =>
+              prev.map((x, idx) => (idx === i ? { ...x, status: 'pending', error: 'Cancelled' } : x))
+            );
+            break;
+          }
+        }
+      }
+
+      if (lastErrMsg && !stopRef.current) {
+        failedIndices.add(i);
+        setItems((prev) =>
+          prev.map((x, idx) => (idx === i ? { ...x, status: 'failed', error: lastErrMsg } : x))
+        );
+        onAddLog(`[Batch ${item.index}/${working.length}] FAILED after ${maxAttempts} attempts: ${lastErrMsg}`);
+      }
+
+      setActiveJobs((prev) => {
+        const next = { ...prev };
+        delete next[jobId];
+        return next;
+      });
+    };
+
+    const runWorker = async () => {
+      while (!stopRef.current && !pauseRef.current) {
+        const p = pointer++;
+        if (p >= pendingIndices.length) break;
+        await processEpisode(pendingIndices[p], p, 3);
+      }
+    };
+
+    const workers = Array.from({ length: workerCount }, () => runWorker());
+    await Promise.all(workers);
+
+    // Zero-Fail End-of-Batch Auto-Sweep: if any episode failed during a temporary internet drop,
+    // wait 8s and automatically re-run failed episodes once with 2 workers!
+    if (failedIndices.size > 0 && !stopRef.current && !pauseRef.current) {
+      const sweepList = Array.from(failedIndices);
+      onAddLog(`[Batch Auto-Sweep] Re-trying ${sweepList.length} failed episode(s) after 8s cooldown...`);
+      await new Promise((r) => setTimeout(r, 8000));
+      let sp = 0;
+      const sweepWorkers = Array.from({ length: Math.min(2, sweepList.length) }, async () => {
+        while (!stopRef.current && !pauseRef.current) {
+          const idx = sp++;
+          if (idx >= sweepList.length) break;
+          await processEpisode(sweepList[idx], `sweep_${idx}`, 2);
+        }
+      });
+      await Promise.all(sweepWorkers);
+    }
+
+    setActiveJobs({});
     setRunning(false);
     setPauseRequested(false);
   };
@@ -247,14 +493,23 @@ export default function BatchView({
 
   const etaText = useMemo(() => {
     if (!avgSecPerEp || stats.pending + stats.runningCnt === 0) return '—';
-    const sec = Math.round(avgSecPerEp * (stats.pending + stats.runningCnt));
+    const parallel = Math.max(1, effectiveConcurrency);
+    const sec = Math.round((avgSecPerEp * (stats.pending + stats.runningCnt)) / parallel);
     const h = Math.floor(sec / 3600);
     const m = Math.floor((sec % 3600) / 60);
     if (h > 0) return `~${h}h ${m}m`;
     return `~${Math.max(1, m)}m`;
-  }, [avgSecPerEp, stats.pending, stats.runningCnt]);
+  }, [avgSecPerEp, stats.pending, stats.runningCnt, effectiveConcurrency]);
 
-  const activeItem = activeIdx >= 0 ? items[activeIdx] : null;
+  const activeJobsList = useMemo(
+    () => Object.entries(activeJobs).sort((a, b) => a[1].index - b[1].index),
+    [activeJobs]
+  );
+  const activeGeminiKeysCount = Array.isArray(settings.geminiKeys)
+    ? settings.geminiKeys.filter((k) => k.enabled && k.key).length
+    : (settings.geminiApiKey ? 1 : 0);
+  const ollamaModels = Array.isArray(envInfo?.ollama?.models) ? envInfo.ollama.models : [];
+  const activeProvider = settings.translationProvider || 'free';
 
   return (
     <div className="flex-1 flex flex-col min-h-0 overflow-hidden p-5 gap-4">
@@ -286,7 +541,7 @@ export default function BatchView({
               <button
                 onClick={() => runQueue(false)}
                 disabled={items.length === 0 || stats.pending === 0}
-                className="px-4 py-1.5 rounded-lg bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-500 hover:to-violet-500 disabled:opacity-40 text-xs font-semibold text-white flex items-center gap-1.5 shadow-sm shadow-indigo-500/20 cursor-pointer"
+                className="px-4 py-1.5 rounded-xl studio-btn-primary disabled:opacity-40 text-xs font-semibold text-white flex items-center gap-1.5 cursor-pointer"
               >
                 <Play className="w-3.5 h-3.5 fill-current" />
                 Start Batch ({stats.pending})
@@ -315,7 +570,7 @@ export default function BatchView({
 
       {/* Folder Pickers & Batch Options */}
       <div className="grid grid-cols-12 gap-3 shrink-0">
-        <div className="col-span-7 bg-zinc-900/50 border border-zinc-800/80 rounded-xl p-3.5 space-y-2.5">
+        <div className="col-span-7 studio-glass rounded-2xl p-4 space-y-2.5">
           <div className="flex items-center gap-2">
             <button
               onClick={handlePickInput}
@@ -327,6 +582,16 @@ export default function BatchView({
             <div className="flex-1 bg-zinc-950/70 border border-zinc-800/70 rounded-lg px-3 py-1.5 text-xs text-zinc-300 truncate">
               {inputDir || <span className="text-zinc-600">Select folder containing drama episodes...</span>}
             </div>
+            {inputDir && (
+              <button
+                onClick={() => scan(inputDir, outputDir, recursive, settings.targetLang)}
+                disabled={running || scanning}
+                title="Rescan input folder"
+                className="p-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 disabled:opacity-40 text-zinc-300 cursor-pointer shrink-0"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${scanning ? 'animate-spin' : ''}`} />
+              </button>
+            )}
           </div>
 
           <div className="flex items-center gap-2">
@@ -386,10 +651,173 @@ export default function BatchView({
               Auto-Clean Temp (Saves Disk)
             </label>
           </div>
+
+          {/* Execution Speed Mode & Parallel Workers (Thermal-Safe) */}
+          <div className="flex items-center gap-2 pt-1.5 border-t border-zinc-800/70 flex-wrap text-[11px]">
+            <span className="flex items-center gap-1 text-amber-300 font-medium shrink-0">
+              <Zap className="w-3.5 h-3.5 text-amber-400" /> Speed:
+            </span>
+            <select
+              value={execMode}
+              disabled={running}
+              onChange={(e) => {
+                const nextMode = e.target.value;
+                onChangeSettings({
+                  ...settings,
+                  executionMode: nextMode,
+                  separateMode:
+                    nextMode === 'cloud_turbo'
+                      ? 'spleeter'
+                      : nextMode === 'cloud_hq'
+                      ? 'ai'
+                      : 'spleeter',
+                  translationProvider: nextMode === 'local' ? settings.translationProvider : 'gemini',
+                });
+              }}
+              title="Cloud Turbo runs STT + Translation online (0% local CPU, never overheats PC)"
+              className="bg-zinc-950 border border-amber-500/40 rounded-lg px-2 py-1 text-[11px] text-amber-200 focus:outline-none focus:border-amber-400"
+            >
+              <option value="cloud_turbo">Cloud Turbo Online (10× Fast, Cool CPU)</option>
+              <option value="cloud_hq">Cloud HQ + Spleeter Fast AI BGM</option>
+              <option value="local">Offline Local CPU (Whisper — Slow)</option>
+            </select>
+
+            <span className="flex items-center gap-1 text-zinc-400 shrink-0 ml-1">
+              <Cpu className="w-3.5 h-3.5 text-violet-400" /> Parallel:
+            </span>
+            <select
+              value={concurrencyMode}
+              disabled={running}
+              onChange={(e) => setConcurrencyMode(e.target.value)}
+              title="Number of episodes to dub simultaneously"
+              className="bg-zinc-950 border border-zinc-800 rounded-lg px-2 py-1 text-[11px] text-zinc-200 focus:outline-none focus:border-violet-500"
+            >
+              <option value="auto">Auto ({autoRecommendedForMode}× — Safe for {sysSpecs.totalRamGb}GB RAM)</option>
+              <option value="1">1 episode (Ultra Cool)</option>
+              <option value="2">2 episodes</option>
+              <option value="4">4 episodes</option>
+              <option value="6">6 episodes (Cloud Fast)</option>
+              <option value="8">8 episodes (Cloud Turbo)</option>
+              <option value="10">10 episodes (Multi-Key Pool)</option>
+              <option value="12">12 episodes (Multi-Key Pool)</option>
+              <option value="custom">Custom (1–50)...</option>
+            </select>
+
+            {concurrencyMode === 'custom' && (
+              <input
+                type="number"
+                min="1"
+                max="50"
+                disabled={running}
+                value={customConcurrency}
+                onChange={(e) => setCustomConcurrency(Math.max(1, Math.min(50, parseInt(e.target.value, 10) || 1)))}
+                className="w-16 bg-zinc-950 border border-violet-500/40 rounded-lg px-2 py-1 text-[11px] text-violet-200 text-center focus:outline-none focus:border-violet-500"
+              />
+            )}
+
+            {effectiveConcurrency > safeMaxRecommended ? (
+              <span className="inline-flex items-center gap-1 text-[10px] text-amber-300">
+                <AlertTriangle className="w-3 h-3 shrink-0" /> Thermal Guard active (limits local CPU jobs)
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1 text-[10px] text-emerald-400">
+                <ShieldCheck className="w-3 h-3 shrink-0" /> Thermal-Safe
+              </span>
+            )}
+
+            {Boolean((settings.voxcpm2ServerUrl || '').trim()) && (
+              <span
+                title={`Offloading Voice Clone & Cloud Edge TTS to ${settings.voxcpm2ServerUrl} (0% PC CPU heat)`}
+                className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 font-medium"
+              >
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                Cloud GPU / Kaggle Offload Active (0% CPU)
+              </span>
+            )}
+          </div>
+
+          {/* v1.2.5 Pro Batch Shields: Series Memory + Smart Hardsub Remover + Anti-Copyright Shield */}
+          <div className="flex items-center gap-2 flex-wrap pt-1.5 border-t border-zinc-800/70">
+            <button
+              type="button"
+              disabled={running}
+              onClick={() => onOpenSeriesMemory?.()}
+              className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer ${
+                settings.activeSeriesName
+                  ? 'bg-indigo-500/20 border-indigo-400/50 text-indigo-200'
+                  : 'bg-zinc-900/90 hover:bg-zinc-800 border-zinc-700/70 text-zinc-300'
+              }`}
+            >
+              <BookOpen className="w-3.5 h-3.5 text-indigo-400" />
+              <span className="truncate max-w-[190px]">
+                {settings.activeSeriesName ? `Series: ${settings.activeSeriesName}` : 'Series Memory (ភាគ 1→1,000)'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              disabled={running}
+              onClick={() => {
+                const curFx = settings.videoEffects || {};
+                const on = curFx.subMaskMode === 'blur';
+                onChangeSettings({
+                  ...settings,
+                  videoEffects: {
+                    ...curFx,
+                    subMaskMode: on ? 'none' : 'blur',
+                    subMaskY: curFx.subMaskY || 82,
+                    subMaskHeight: curFx.subMaskHeight || 13,
+                  },
+                });
+              }}
+              title="1-Click Blur Chinese Hardsubs on all episodes in this batch"
+              className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer ${
+                settings.videoEffects?.subMaskMode === 'blur'
+                  ? 'bg-cyan-500/20 border-cyan-400/50 text-cyan-200'
+                  : 'bg-zinc-900/90 hover:bg-zinc-800 border-zinc-700/70 text-zinc-300'
+              }`}
+            >
+              <EyeOff className="w-3.5 h-3.5 text-cyan-400" />
+              <span>
+                {settings.videoEffects?.subMaskMode === 'blur' ? 'លុបអក្សរចិន: ON' : 'លុបអក្សរចិន (Hardsub)'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              disabled={running}
+              onClick={() => {
+                const curFx = settings.videoEffects || {};
+                const on = Number(curFx.zoomPercent || 100) > 100 && curFx.colorPreset === 'drama_vivid';
+                onChangeSettings({
+                  ...settings,
+                  videoEffects: {
+                    ...curFx,
+                    zoomPercent: on ? 100 : 104,
+                    colorPreset: on ? 'none' : 'drama_vivid',
+                    sharpen: on ? 0 : 0.2,
+                  },
+                });
+              }}
+              title="1-Click Anti-Copyright Shield (Subtle 104% Zoom + Vivid Color + Sharpen) for FB/YT/TikTok"
+              className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer ${
+                Number(settings.videoEffects?.zoomPercent || 100) > 100 && settings.videoEffects?.colorPreset === 'drama_vivid'
+                  ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200'
+                  : 'bg-zinc-900/90 hover:bg-zinc-800 border-zinc-700/70 text-zinc-300'
+              }`}
+            >
+              <Shield className="w-3.5 h-3.5 text-emerald-400" />
+              <span>
+                {Number(settings.videoEffects?.zoomPercent || 100) > 100 && settings.videoEffects?.colorPreset === 'drama_vivid'
+                  ? 'Anti-Copyright: ON'
+                  : 'Anti-Copyright Shield'}
+              </span>
+            </button>
+          </div>
         </div>
 
         {/* Right: Quick Lang/Voice + Progress Summary */}
-        <div className="col-span-5 bg-zinc-900/50 border border-zinc-800/80 rounded-xl p-3.5 flex flex-col justify-between gap-2.5">
+        <div className="col-span-5 studio-glass rounded-2xl p-4 flex flex-col justify-between gap-2.5">
           <div className="grid grid-cols-2 gap-2">
             <select
               value={settings.targetLang}
@@ -417,10 +845,111 @@ export default function BatchView({
               onChange={(e) => onChangeSettings({ ...settings, defaultVoice: e.target.value })}
               className="bg-zinc-950 border border-zinc-800 rounded-lg px-2.5 py-1.5 text-xs text-zinc-200 focus:outline-none focus:border-indigo-500"
             >
+              {(settings.clonedVoices || []).map((cv) => (
+                <option key={cv.id} value={cv.id}>
+                  [Clone] {cv.name} ({cv.id.startsWith('gemini_prompt:') ? 'Gemini Prompt' : 'VoxCPM2 Clone'})
+                </option>
+              ))}
+              {donghuaVoices.length > 0 && (
+                <optgroup label={`Donghua / Anime Bank (${donghuaVoices.length})`}>
+                  {donghuaVoices.map((dv) => (
+                    <option key={dv.id} value={dv.id}>
+                      {dv.name} ({dv.gender === 'female' ? 'F' : 'M'})
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+              {bundledVoices.length > 0 && (
+                <optgroup label={`Voice Clone Bank (${bundledVoices.length})`}>
+                  {bundledVoices.map((vp) => (
+                    <option key={vp.id} value={vp.id}>
+                      {vp.name} ({vp.gender === 'female' ? 'F' : 'M'})
+                    </option>
+                  ))}
+                </optgroup>
+              )}
               {VOICE_CATALOG.map((v) => (
                 <option key={v.id} value={v.id}>{v.name}</option>
               ))}
             </select>
+          </div>
+
+          {/* Translation AI Engine Picker (Choose before Start) */}
+          <div className="space-y-1.5">
+            <div className="flex items-center gap-1.5">
+              <Globe className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
+              <select
+                value={activeProvider}
+                disabled={running}
+                onChange={(e) => onChangeSettings({ ...settings, translationProvider: e.target.value })}
+                title="Select AI translation model for this batch"
+                className="flex-1 min-w-0 bg-zinc-950 border border-zinc-800 rounded-lg px-2 py-1 text-[11px] text-zinc-200 focus:outline-none focus:border-indigo-500"
+              >
+                <option value="free">Free Built-in Translator (No API Key)</option>
+                <option value="gemini">
+                  Official Gemini API ({activeGeminiKeysCount} key{activeGeminiKeysCount === 1 ? '' : 's'})
+                </option>
+                <option value="ollama">
+                  Local Ollama ({ollamaModels.length > 0 ? `${ollamaModels.length} model` : 'Auto-Fallback'})
+                </option>
+              </select>
+
+              {activeProvider === 'gemini' && (
+                <select
+                  value={settings.geminiModel || 'gemini-3.5-flash-lite'}
+                  disabled={running}
+                  onChange={(e) => onChangeSettings({ ...settings, geminiModel: e.target.value })}
+                  title="Select Gemini model"
+                  className="w-36 shrink-0 bg-zinc-950 border border-violet-500/40 rounded-lg px-2 py-1 text-[11px] text-violet-200 focus:outline-none focus:border-violet-500"
+                >
+                  <option value="gemini-3.5-flash-lite">3.5 Flash Lite</option>
+                  <option value="gemini-3.5-flash">3.5 Flash (HQ)</option>
+                  <option value="gemini-3.1-flash-lite">3.1 Flash Lite</option>
+                </select>
+              )}
+
+              {activeProvider === 'ollama' && ollamaModels.length > 0 && (
+                <select
+                  value={settings.ollamaModel || ollamaModels[0]}
+                  disabled={running}
+                  onChange={(e) => onChangeSettings({ ...settings, ollamaModel: e.target.value })}
+                  title="Select Ollama local model"
+                  className="w-32 shrink-0 bg-zinc-950 border border-emerald-500/40 rounded-lg px-2 py-1 text-[11px] text-emerald-200 focus:outline-none focus:border-emerald-500"
+                >
+                  {ollamaModels.map((m) => (
+                    <option key={m} value={m}>{m}</option>
+                  ))}
+                </select>
+              )}
+            </div>
+
+            {(activeProvider === 'gemini' || isCloudMode) && activeGeminiKeysCount === 0 && (
+              <div className="flex items-center gap-1.5 text-[10px] text-amber-300">
+                <AlertTriangle className="w-3 h-3 shrink-0" />
+                <span>Add 1+ free Gemini API key in Quota Pool for 10× Cloud Turbo Online speed (otherwise uses local fallback).</span>
+              </div>
+            )}
+            {(settings.defaultVoice === 'auto:clone-original' ||
+              settings.defaultVoice === 'auto:donghua-cast' ||
+              settings.defaultVoice === 'auto:voxcpm2-cast' ||
+              String(settings.defaultVoice || '').startsWith('vp:') ||
+              String(settings.defaultVoice || '').startsWith('dh:') ||
+              String(settings.defaultVoice || '').startsWith('voxcpm2:')) && (
+              <div className={`flex items-center gap-1.5 text-[10px] ${settings.voxcpm2ServerUrl ? 'text-emerald-400' : 'text-sky-300'}`}>
+                <AudioWaveform className="w-3 h-3 shrink-0" />
+                <span className="truncate">
+                  {settings.voxcpm2ServerUrl
+                    ? `Batch Voice Clone GPU Active (${settings.voxcpm2ServerUrl}) — Queue-Protected`
+                    : 'Batch Voice Clone ready (Fast Online mode — add Colab/GPU URL in Voice Library for 100% Neural Clone)'}
+                </span>
+              </div>
+            )}
+            {activeProvider === 'ollama' && ollamaModels.length === 0 && (
+              <div className="flex items-center gap-1.5 text-[10px] text-amber-300">
+                <AlertTriangle className="w-3 h-3 shrink-0" />
+                <span>No Ollama model detected — will auto-fallback to Free Translator.</span>
+              </div>
+            )}
           </div>
 
           {/* Overall Progress Bar */}
@@ -447,24 +976,46 @@ export default function BatchView({
         </div>
       </div>
 
-      {/* Live Active Episode Banner */}
-      {activeItem && (
-        <div className="bg-indigo-500/10 border border-indigo-500/30 rounded-xl px-4 py-2.5 flex items-center justify-between gap-4 shrink-0">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <Loader2 className="w-4 h-4 text-indigo-400 animate-spin shrink-0" />
-            <div className="min-w-0">
-              <div className="text-xs font-semibold text-indigo-200 truncate">
-                Episode #{activeItem.index}: {activeItem.relPath}
+      {scanError && (
+        <div className="bg-rose-500/10 border border-rose-500/30 rounded-xl px-4 py-2 flex items-center justify-between text-xs text-rose-300 shrink-0">
+          <span className="truncate">{scanError}</span>
+          <button onClick={() => setScanError('')} className="hover:text-white cursor-pointer shrink-0 ml-2">
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Live Active Episodes Banner (Supports 1 to N parallel workers) */}
+      {activeJobsList.length > 0 && (
+        <div className="bg-indigo-500/10 border border-indigo-500/30 rounded-xl px-4 py-2.5 space-y-2 shrink-0 max-h-36 overflow-y-auto">
+          <div className="flex items-center justify-between text-[10px] uppercase tracking-wider text-indigo-300/80 font-semibold">
+            <span>Running {activeJobsList.length} Episode{activeJobsList.length > 1 ? 's' : ''} in Parallel</span>
+            <span>{effectiveConcurrency}× worker pool</span>
+          </div>
+          {activeJobsList.map(([jobId, job]) => (
+            <div key={jobId} className="flex items-center justify-between gap-4">
+              <div className="flex items-center gap-2 min-w-0 flex-1">
+                <Loader2 className="w-3.5 h-3.5 text-indigo-400 animate-spin shrink-0" />
+                <div className="min-w-0 flex-1">
+                  <div className="text-xs font-semibold text-indigo-200 truncate">
+                    #{job.index}: {job.relPath}
+                    <span className="ml-2 text-[10px] font-normal text-indigo-300/80">
+                      {job.message || progress.message}
+                    </span>
+                  </div>
+                </div>
               </div>
-              <div className="text-[11px] text-indigo-300/80 truncate">{progress.message}</div>
+              <div className="flex items-center gap-2 shrink-0">
+                <span className="text-[10px] font-mono text-indigo-300 w-8 text-right">{job.percent || 0}%</span>
+                <div className="w-36 h-1.5 bg-zinc-900 rounded-full overflow-hidden">
+                  <div
+                    className="h-full bg-indigo-400 transition-all duration-300"
+                    style={{ width: `${job.percent || 0}%` }}
+                  />
+                </div>
+              </div>
             </div>
-          </div>
-          <div className="w-44 h-1.5 bg-zinc-900 rounded-full overflow-hidden shrink-0">
-            <div
-              className="h-full bg-indigo-400 transition-all duration-300"
-              style={{ width: `${progress.percent || 0}%` }}
-            />
-          </div>
+          ))}
         </div>
       )}
 
@@ -545,7 +1096,7 @@ export default function BatchView({
                   <th className="py-2 px-2">Episode File</th>
                   <th className="py-2 px-2 w-24">Size</th>
                   <th className="py-2 px-2 w-32">Status</th>
-                  <th className="py-2 px-2 w-36">Details</th>
+                  <th className="py-2 px-2 w-64">Details</th>
                   <th className="py-2 pl-2 pr-3 w-20 text-right">Output</th>
                 </tr>
               </thead>
@@ -584,10 +1135,21 @@ export default function BatchView({
                         </span>
                       )}
                     </td>
-                    <td className="py-2 px-2 text-[11px] text-zinc-400 truncate max-w-44" title={it.error || ''}>
+                    <td className="py-2 px-2 text-[11px] text-zinc-400 max-w-72">
                       {it.status === 'done' && `${it.segmentsCount} lines • ${it.elapsedSec}s`}
                       {it.status === 'skipped' && 'Already exported'}
-                      {it.status === 'failed' && <span className="text-rose-400">{it.error}</span>}
+                      {it.status === 'failed' && (
+                        <button
+                          onClick={() => {
+                            setCopiedErr(false);
+                            setErrorModalItem(it);
+                          }}
+                          title="Click to view & copy full error"
+                          className="text-left text-rose-400 hover:text-rose-300 hover:underline truncate block max-w-full cursor-pointer"
+                        >
+                          {it.error}
+                        </button>
+                      )}
                     </td>
                     <td className="py-2 pl-2 pr-3 text-right">
                       {(it.status === 'done' || it.status === 'skipped') && (
@@ -635,6 +1197,52 @@ export default function BatchView({
           </div>
         )}
       </div>
+
+      {/* Full Error Detail Modal */}
+      {errorModalItem && (
+        <div
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setErrorModalItem(null)}
+        >
+          <div
+            className="bg-zinc-900 border border-rose-500/40 rounded-2xl max-w-xl w-full p-5 space-y-3 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2 text-rose-400 font-semibold text-sm">
+                <XCircle className="w-4 h-4 shrink-0" />
+                Episode #{errorModalItem.index}: {errorModalItem.relPath}
+              </div>
+              <button
+                onClick={() => setErrorModalItem(null)}
+                className="p-1 rounded hover:bg-zinc-800 text-zinc-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <pre className="bg-zinc-950 border border-zinc-800 rounded-xl p-3 text-xs text-rose-200 whitespace-pre-wrap break-words max-h-64 overflow-y-auto font-mono">
+              {errorModalItem.error}
+            </pre>
+            <div className="flex items-center justify-end gap-2">
+              <button
+                onClick={() => {
+                  navigator.clipboard?.writeText(errorModalItem.error || '').catch(() => {});
+                  setCopiedErr(true);
+                }}
+                className="px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs text-zinc-100 flex items-center gap-1.5 cursor-pointer"
+              >
+                <Copy className="w-3.5 h-3.5" /> {copiedErr ? 'Copied!' : 'Copy Error'}
+              </button>
+              <button
+                onClick={() => setErrorModalItem(null)}
+                className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-xs font-semibold text-white cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -2,19 +2,30 @@
 node_modules/
 dist/
 release/
+release-thin/
+electron-dist/
 
-# Python Engine Venv, Cache & PyInstaller Artifacts
+# Python Engine Venv, Cache, Native Builds & Heavy Models
 engine/.venv/
 engine/__pycache__/
 engine/build/
 engine/dist/
-engine/models/*.onnx
-engine/models/*.tmp
+engine/models/
+*.pyd
+*.c
+*.spec.bak
 
-# Binaries, Logs & Local Secrets
+# Heavy Media, Archives, Installers, Logs & Local Secrets
 *.exe
+*.blockmap
+*.tar.gz
+*.zip
+*.mp4
+*.mkv
+*.mov
 *.tmp
 *.log
+*.pem
 .env
 .env.local
 .DS_Store
