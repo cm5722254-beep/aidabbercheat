@@ -1,0 +1,87 @@
+@import "tailwindcss";
+
+@layer base {
+  html, body, #root {
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    font-family: 'Kantumruy Pro', 'Noto Sans Khmer', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    -webkit-tap-highlight-color: transparent;
+    overscroll-behavior-y: none;
+  }
+}
+
+html.dark body {
+  background: radial-gradient(600px 320px at 50% -8%, rgba(99, 102, 241, 0.14), transparent 60%), #141720;
+  color: #f3f5fa;
+}
+
+html.light body {
+  background: radial-gradient(600px 320px at 50% -8%, rgba(79, 70, 229, 0.07), transparent 60%), #e4e8f0;
+  color: #0f172a;
+}
+
+.mobile-card {
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.2s ease, border-color 0.2s ease;
+}
+
+html.dark .mobile-card {
+  background: linear-gradient(180deg, rgba(33, 38, 52, 0.92) 0%, rgba(26, 30, 42, 0.96) 100%);
+  border: 1px solid rgba(203, 213, 225, 0.12);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.24);
+}
+html.light .mobile-card {
+  background: linear-gradient(180deg, #f3f6fb 0%, #eaeef5 100%);
+  border: 1px solid #c5cedd;
+  box-shadow: 0 4px 16px rgba(15, 23, 42, 0.06);
+}
+
+html.dark .mobile-bar {
+  background: rgba(20, 23, 32, 0.94);
+  border-color: rgba(203, 213, 225, 0.12);
+}
+html.light .mobile-bar {
+  background: rgba(235, 239, 246, 0.96);
+  border-color: #c5cedd;
+}
+
+html.dark .mobile-input {
+  background: #10131b;
+  border-color: rgba(203, 213, 225, 0.14);
+  color: #f3f5fa;
+}
+html.light .mobile-input {
+  background: #f8fafc;
+  border-color: #bcc6d7;
+  color: #0f172a;
+}
+
+html.dark .mobile-muted { color: #9aa5ba; }
+html.light .mobile-muted { color: #475569; }
+
+html.dark .mobile-title { color: #f8fafc; }
+html.light .mobile-title { color: #0f172a; }
+
+.mobile-btn-primary {
+  background: linear-gradient(135deg, #4f46e5 0%, #7c3aed 60%, #06b6d4 100%);
+  color: #ffffff;
+  box-shadow: 0 6px 18px rgba(79, 70, 229, 0.35);
+}
+.mobile-btn-primary:active:not(:disabled) { transform: scale(0.97); }
+
+.mobile-btn-emerald {
+  background: linear-gradient(135deg, #059669 0%, #10b981 100%);
+  color: #ffffff;
+  box-shadow: 0 6px 16px rgba(16, 185, 129, 0.3);
+}
+.mobile-btn-emerald:active:not(:disabled) { transform: scale(0.97); }
+
+@keyframes tabSlide {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.mobile-tab-in {
+  animation: tabSlide 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+svg.lucide { stroke-width: 1.9; }

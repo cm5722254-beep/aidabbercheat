@@ -1,0 +1,14 @@
+{
+  "appId": "com.bongcheatz.aidubbermobile",
+  "appName": "AI Dubber Studio",
+  "webDir": "dist",
+  "server": {
+    "url": "https://cheathomehomework8.duckdns.org/aidubber-mobile/",
+    "cleartext": false,
+    "allowNavigation": ["cheathomehomework8.duckdns.org"]
+  },
+  "android": {
+    "backgroundColor": "#141720",
+    "allowMixedContent": true
+  }
+}

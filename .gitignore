@@ -1,21 +1,21 @@
-# Dependencies & Build Outputs
+﻿# Dependencies & Heavy Build Outputs (>100MB GitHub limit)
 node_modules/
 dist/
 release/
 release-thin/
 electron-dist/
+mobile-app/node_modules/
+mobile-app/android/
 
-# Python Engine Venv, Cache, Native Builds & Heavy Models
+# Python Engine Venv & PyInstaller Artifacts (>100MB)
 engine/.venv/
 engine/__pycache__/
 engine/build/
 engine/dist/
-engine/models/
 *.pyd
 *.c
-*.spec.bak
 
-# Heavy Media, Archives, Installers, Logs & Local Secrets
+# Heavy Media Videos & Archives (>100MB)
 *.exe
 *.blockmap
 *.tar.gz
@@ -25,8 +25,5 @@ engine/models/
 *.mov
 *.tmp
 *.log
-*.pem
-.env
-.env.local
 .DS_Store
 Thumbs.db
