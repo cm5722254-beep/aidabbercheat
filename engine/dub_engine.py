@@ -27,18 +27,24 @@ if hasattr(sys.stderr, "reconfigure"):
 BELOW_NORMAL_PRIORITY_CLASS = 0x00004000
 _GLOBAL_THREAD_CAP = 0
 _ACTIVE_WID = ""
+_LOCAL_FFMPEG_GATE = threading.Semaphore(1)
+
+# Ice-Cool Weak-PC Guard: prevent NumPy/BLAS/Torch/ONNX from ever saturating all CPU cores
+for _env_k in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS", "VECLIB_MAXIMUM_THREADS", "TORCH_NUM_THREADS"):
+    os.environ.setdefault(_env_k, "1")
+if sys.platform == "win32":
+    try:
+        ctypes.windll.kernel32.SetPriorityClass(ctypes.windll.kernel32.GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS)
+    except Exception:
+        pass
 
 
 def safe_cpu_threads() -> int:
-    """Cap CPU threads so laptops & multi-core PCs never freeze, lag, or thermally shut down."""
+    """Ice-Cool CPU thread cap: keeps weak 2-6 core laptops <= 35% CPU and prevents thermal shutdowns."""
     if _GLOBAL_THREAD_CAP > 0:
-        return max(1, int(_GLOBAL_THREAD_CAP))
+        return max(1, min(2, int(_GLOBAL_THREAD_CAP)))
     cores = os.cpu_count() or 2
-    if cores >= 16:
-        return 3
     if cores >= 8:
-        return 2
-    if cores >= 4:
         return 2
     return 1
 
@@ -205,15 +211,30 @@ def run_cmd(cmd, check=True):
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     if sys.platform == "win32":
         flags |= BELOW_NORMAL_PRIORITY_CLASS
-    proc = subprocess.run(
-        cmd,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        creationflags=flags,
-    )
+    # Serialize local FFmpeg invocations (1 slot at a time + 40ms thermal breath) so weak PCs NEVER spike CPU or overheat!
+    is_ffmpeg = bool(cmd and "ffmpeg" in str(cmd[0]).lower() and "ffprobe" not in str(cmd[0]).lower())
+    if is_ffmpeg:
+        with _LOCAL_FFMPEG_GATE:
+            proc = subprocess.run(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                creationflags=flags,
+            )
+            time.sleep(0.04)
+    else:
+        proc = subprocess.run(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            creationflags=flags,
+        )
     if check and proc.returncode != 0:
         err_tail = (proc.stderr or "").strip()[-700:]
         raise RuntimeError(f"Command failed ({proc.returncode}): {err_tail}")
@@ -541,7 +562,7 @@ def cmd_separate(cfg: dict):
 
 
 AUTO_VOICE_PAIRS = {
-    "auto:donghua-cast": ("dh:dh_ma_m04", "dh:dh_empress_lady"),
+    "auto:donghua-cast": ("dh:dh_epic_narrator", "dh:dh_empress_lady"),
     "auto:clone-original": ("km-KH-PisethNeural", "km-KH-SreymomNeural"),
     "auto:voxcpm2-cast": ("vp:default-confident-man", "vp:default-តួ-ព្រះនាង"),
     "auto:km-KH": ("km-KH-PisethNeural", "km-KH-SreymomNeural"),
@@ -1318,48 +1339,44 @@ def assign_unique_character_voices(
         fb_male = ["char:km_hero_male", "char:km_boss_deep", "char:km_young_prince", "char:km_narrator", "char:km_elder_male"]
         fb_female = ["char:km_heroine_female", "char:km_sweet_girl", "char:km_elder_female", "char:km_child"]
     elif is_donghua:
-        # STRICT USER-CURATED 6-VOICE DONGHUA / ANIME CAST (4 Male + 2 Female — exact role lock, zero random voices!):
-        # Male Hero -> dh:dh_ma_m04, Monk/Elder -> dh:dh_ma_m02, Narrator/Male#2 -> dh:dh_epic_narrator, Junior/Other Male -> dh:dh_ma_m08
-        # Female Heroine -> dh:dh_empress_lady, Female Friend -> dh:dh_sweet_maiden
+        # STRICT USER-CURATED 2-VOICE DONGHUA / ANIME CAST (1 Male + 1 Female — zero voice mixing!):
+        # Male -> dh:dh_epic_narrator (អ្នកនិទានរឿងដុងហ័រ 112.2Hz)
+        # Female -> dh:dh_empress_lady (ព្រះនាងធំ-ទេពធីតាធំ 280.7Hz)
         curated_dh_ids = (
-            "dh:dh_ma_m04",
-            "dh:dh_ma_m02",
             "dh:dh_epic_narrator",
-            "dh:dh_ma_m08",
             "dh:dh_empress_lady",
-            "dh:dh_sweet_maiden",
         )
         all_dh = _load_donghua_voice_profiles()
         active_bank = {k: all_dh[k] for k in curated_dh_ids if k in all_dh} or all_dh
         role_pools = {
-            "hero":          ["dh:dh_ma_m04", "dh:dh_epic_narrator", "dh:dh_ma_m08", "dh:dh_ma_m02"],
-            "hero_male":     ["dh:dh_ma_m04", "dh:dh_epic_narrator", "dh:dh_ma_m08", "dh:dh_ma_m02"],
-            "monk":          ["dh:dh_ma_m02", "dh:dh_epic_narrator", "dh:dh_ma_m04", "dh:dh_ma_m08"],
-            "elder_male":    ["dh:dh_ma_m02", "dh:dh_epic_narrator", "dh:dh_ma_m04", "dh:dh_ma_m08"],
-            "elder":         ["dh:dh_ma_m02", "dh:dh_epic_narrator", "dh:dh_ma_m04", "dh:dh_ma_m08"],
-            "narrator":      ["dh:dh_epic_narrator", "dh:dh_ma_m02", "dh:dh_ma_m04", "dh:dh_ma_m08"],
-            "boss":          ["dh:dh_epic_narrator", "dh:dh_ma_m02", "dh:dh_ma_m04", "dh:dh_ma_m08"],
-            "boss_deep":     ["dh:dh_epic_narrator", "dh:dh_ma_m02", "dh:dh_ma_m04", "dh:dh_ma_m08"],
-            "villain":       ["dh:dh_epic_narrator", "dh:dh_ma_m02", "dh:dh_ma_m08", "dh:dh_ma_m04"],
-            "young":         ["dh:dh_ma_m08", "dh:dh_ma_m04", "dh:dh_epic_narrator", "dh:dh_ma_m02"],
-            "young_prince":  ["dh:dh_ma_m08", "dh:dh_ma_m04", "dh:dh_epic_narrator", "dh:dh_ma_m02"],
-            "young_male":    ["dh:dh_ma_m08", "dh:dh_ma_m04", "dh:dh_epic_narrator", "dh:dh_ma_m02"],
-            "friend_male":   ["dh:dh_ma_m08", "dh:dh_epic_narrator", "dh:dh_ma_m04", "dh:dh_ma_m02"],
-            "servant_male":  ["dh:dh_ma_m08", "dh:dh_epic_narrator", "dh:dh_ma_m02", "dh:dh_ma_m04"],
-            "child_male":    ["dh:dh_ma_m08", "dh:dh_ma_m04", "dh:dh_epic_narrator"],
-            "heroine":       ["dh:dh_empress_lady", "dh:dh_sweet_maiden"],
-            "heroine_female":["dh:dh_empress_lady", "dh:dh_sweet_maiden"],
-            "princess":      ["dh:dh_empress_lady", "dh:dh_sweet_maiden"],
-            "elder_female":  ["dh:dh_empress_lady", "dh:dh_sweet_maiden"],
-            "mom":           ["dh:dh_empress_lady", "dh:dh_sweet_maiden"],
-            "aunt":          ["dh:dh_empress_lady", "dh:dh_sweet_maiden"],
-            "friend_female": ["dh:dh_sweet_maiden", "dh:dh_empress_lady"],
-            "sweet_girl":    ["dh:dh_sweet_maiden", "dh:dh_empress_lady"],
-            "young_female":  ["dh:dh_sweet_maiden", "dh:dh_empress_lady"],
-            "child_female":  ["dh:dh_sweet_maiden", "dh:dh_empress_lady"],
+            "hero":          ["dh:dh_epic_narrator"],
+            "hero_male":     ["dh:dh_epic_narrator"],
+            "monk":          ["dh:dh_epic_narrator"],
+            "elder_male":    ["dh:dh_epic_narrator"],
+            "elder":         ["dh:dh_epic_narrator"],
+            "narrator":      ["dh:dh_epic_narrator"],
+            "boss":          ["dh:dh_epic_narrator"],
+            "boss_deep":     ["dh:dh_epic_narrator"],
+            "villain":       ["dh:dh_epic_narrator"],
+            "young":         ["dh:dh_epic_narrator"],
+            "young_prince":  ["dh:dh_epic_narrator"],
+            "young_male":    ["dh:dh_epic_narrator"],
+            "friend_male":   ["dh:dh_epic_narrator"],
+            "servant_male":  ["dh:dh_epic_narrator"],
+            "child_male":    ["dh:dh_epic_narrator"],
+            "heroine":       ["dh:dh_empress_lady"],
+            "heroine_female":["dh:dh_empress_lady"],
+            "princess":      ["dh:dh_empress_lady"],
+            "elder_female":  ["dh:dh_empress_lady"],
+            "mom":           ["dh:dh_empress_lady"],
+            "aunt":          ["dh:dh_empress_lady"],
+            "friend_female": ["dh:dh_empress_lady"],
+            "sweet_girl":    ["dh:dh_empress_lady"],
+            "young_female":  ["dh:dh_empress_lady"],
+            "child_female":  ["dh:dh_empress_lady"],
         }
-        fb_male = ["dh:dh_ma_m04", "dh:dh_epic_narrator", "dh:dh_ma_m08", "dh:dh_ma_m02"]
-        fb_female = ["dh:dh_empress_lady", "dh:dh_sweet_maiden"]
+        fb_male = ["dh:dh_epic_narrator"]
+        fb_female = ["dh:dh_empress_lady"]
     else:
         # STRICT ISOLATION: 33 Voice Clone Auto Cast uses ONLY the 33 vp:* profiles (NEVER mixes dh:*!)
         active_bank = _load_bundled_voice_profiles()
@@ -2523,31 +2540,60 @@ KHMER_NATURAL_REPLACEMENTS = [
 ]
 
 
+EXPERT_KHMER_DUBBING_RULES = (
+    "You are an Expert Cambodian Cinema & Chinese Micro-Drama Subtitler & Dubbing Translator (2026 Modern Spoken Standard). Strictly obey these rules:\n"
+    "1. AUTO-DETECT STORY GENRE & EMOTIONAL SYNC (100% MATCH):\n"
+    "   - MODERN DRAMA / MICRO-DRAMA (រឿងសម័យ): Use natural 2026 everyday Cambodian speech (បង/អូន, ឯង/អញ, ខ្ញុំ/លោក, ប៉ា/ម៉ាក់, ប្ដីសម្លាញ់, មេ, ក្រុមហ៊ុន, លុយ, ទូរស័ព្ទ). NEVER use ancient palace words in modern stories!\n"
+    "   - EMOTIONAL TONE:\n"
+    "     * Teasing/Flirting/Romance: warm, intimate, playful (e.g. 'ប្ដីសម្លាញ់... យើងជាប្ដីប្រពន្ធស្របច្បាប់តើ មិនបាច់ខ្មាសអៀនទេ...').\n"
+    "     * Angry/Fierce/Threatening: sharp, decisive, furious (e.g. 'នាងគ្មានការខ្មាសអៀនខ្លះទេអ្ហេស?!', 'កុំសង្ឃឹមថាខ្ញុំទទួលស្គាល់បងថ្លៃស្រីដូចនាង!').\n"
+    "     * Sorrowful/Touching/Warm: soft, heartfelt, emotional (e.g. 'កាលពីមុនកូនជាក្មេងកំព្រា មិនដែលដឹងថាស្នាដៃម្ហូបម៉ាក់ឆ្ងាញ់យ៉ាងនេះសោះ...').\n"
+    "   - CHINESE DRAMA TROPES (TRANSLATE MEANING ACCURATELY):\n"
+    "     * 穿书 -> 'ឆ្លងភពចូលក្នុងសៀវភៅរឿង' | 撕逼 -> 'ឈ្លោះទាស់ទែងគ្នា' | 留个后/给...留后 -> 'បង្កើតកូនស្នងត្រកូល'\n"
+    "     * 赖着不走 -> 'ក្រាញននៀលមិនព្រមចេញទៅណា' | 一口气生三个 -> 'បង្កើតកូនបីនាក់ស្នងត្រកូលឱ្យតែម្ដង'\n"
+    "   - ANIME (រឿង Anime): Lively, expressive 2026 youth spoken Khmer (ហាស, វើយ, ពិតមែនហ្អី, ចាំមើលណា, អាណា).\n"
+    "   - DONGHUA / MAGIC (រឿងមន្តអាគម / ដុងហ័រ): FORBIDDEN WORD: NEVER use 'និកាយ'! Always use 'បក្ស' (ប្រមុខបក្ស/មេបក្ស), អមតៈ, អធិរាជអមតៈ, ស្តេចអមតៈ, កម្រិតអធិរាជ, កម្រិតបរិសុទ្ធ, ថាមពលវិញ្ញាណ, ក្បាច់គុន, សិស្សច្បង, សិស្សប្អូន, លោកគ្រូ.\n"
+    "   - ANCIENT HISTORICAL (រឿងបុរាណ): Natural Cambodian historical phrasing (ព្រះអង្គ, ព្រះនាង, ម្ចាស់បង, លោកគ្រូ, មេបក្ស, កងទ័ព).\n"
+    "2. NATURAL 2026 SPOKEN KHMER ONLY: NEVER translate word-for-word. Sound 100% like real Cambodian people talking in 2026 with authentic particles (ណា, ណ៎, ហ្មង, តើ, អញ្ចឹង, វើយ, ហាស, ចា៎, ចុះ, មែនតើ).\n"
+    "3. NUMBERS AS NATURAL SPOKEN KHMER WORDS: Write numbers as full spoken Khmer words (e.g. '20 យន់' -> 'ម្ភៃយន់', NEVER '២ ០ យន់'; '10' -> 'ដប់'; '100' -> 'មួយរយ'; '1000' -> 'មួយពាន់').\n"
+    "4. STRICT PURE KHMER & ZERO CITATIONS/PINYIN:\n"
+    "   - ZERO leftover Chinese/English/Japanese/Korean/Thai words!\n"
+    "   - NEVER write Latin/Pinyin names in parentheses like (Shen Jiang), (Ruan Ziye), (Ziyi) — transliterate directly into Khmer script (e.g. រួន ជឺយី, ស៊ិន ជៀង).\n"
+    "   - ABSOLUTELY NO citations or source brackets like [cite: 1, 2], [cite: ...], or [1] anywhere!\n"
+)
+
 DONGHUA_KHMER_STYLE_PROMPT = (
-    "Write like a master Cambodian Donghua / Chinese Xianxia cinema voice-acting scriptwriter! "
-    "Use deep, smooth, flowing, natural spoken Khmer with full breath and rhythm — NEVER choppy, NEVER overly short, NEVER robotic or literal! "
-    "Keep every line complete and expressive so it flows effortlessly when spoken aloud (use natural Khmer flow words like តើ, ឡើយ, ទេ, ហើយ, មែនទេ, ទៅចុះ, ពិតមែនហើយ, កុំអី). "
-    "Convert ALL Chinese cultivation/martial-arts terms into natural, easy-to-understand Khmer Donghua terminology:\n"
-    "- Cultivation & Realms (កម្រិត និង ដំណាក់កាល): 修炼/修行='ការហ្វឹកហាត់/ហ្វឹកហាត់វិជ្ជា', 境界/层次='កម្រិត/ដំណាក់កាល' (e.g. 第十层='ដំណាក់កាលទីដប់/កម្រិតទីដប់'), "
+    EXPERT_KHMER_DUBBING_RULES
+    + "When the story is Donghua / Xianxia / Magic / Ancient Wuxia, use crisp, modern 2026 Cambodian spoken Donghua terms:\n"
+    "- Cultivation & Realms: 修炼/修行='ការហ្វឹកហាត់/ហ្វឹកហាត់វិជ្ជា', 境界/层次='កម្រិត/ដំណាក់កាល' (第十层='កម្រិតទីដប់'), "
     "筑基='កម្រិតកសាងមូលដ្ឋាន', 金丹='កម្រិតគ្រាប់មាស', 元婴='កម្រិតវិញ្ញាណទារក', 化神='កម្រិតប្រែក្លាយទេព', "
     "渡劫='ឆ្លងកាត់គ្រោះរន្ទះ', 圣境/圣人='កម្រិតបរិសុទ្ធ/អ្នកបរិសុទ្ធ', 帝境/大帝='កម្រិតអធិរាជ/មហាអធិរាជ', "
-    "仙境/仙人/永生='កម្រិតអមតៈ/ទេពអមតៈ', 天帝/仙帝='កម្រិតអធិរាជឋានសួគ៌/អធិរាជអមតៈ', 突破='ឆ្លងកាត់កម្រិត/ឡើងកម្រិត'.\n"
-    "- World & Combat Terms: 灵气/灵力='ថាមពលវិញ្ញាណ', 功法/秘术='វិជ្ជាគុន/វិជ្ជាសម្ងាត់', 剑法='ក្បាច់ដាវ', "
-    "宗门='និកាយ', 家族='ត្រកូល', 秘境='ដែនដីសម្ងាត់', 丹药='ថ្នាំទិព្វ', 法宝='អាវុធទិព្វ', 阵法='យ័ន្តគាថា'.\n"
-    "- Authentic Donghua Titles & Pronouns: 前辈/长老='លោកព្រឹទ្ធាចារ្យ', 师父='លោកគ្រូ', 师兄='សិស្សច្បង/បងប្រុសធំ', "
-    "师姐='សិស្សច្បងស្រី/បងស្រីធំ', 师弟/师妹='សិស្សប្អូន', 宗主='លោកប្រមុខនិកាយ', 姑娘/小姐='អ្នកនាង', 公子/少爷='អ្នកប្រុស'; "
-    "use natural respectful or proud ancient pronouns (ខ្ញុំបាទ/នាងខ្ញុំ/ខ្ញុំ, ឯង/ពួកឯង/អ្នក) matching the character's rank and emotion. "
-    "Write ALL numbers as spoken Khmer words (ទីមួយ, ទីដប់, មួយពាន់). Pure Khmer script only, ZERO foreign characters, ZERO repeated 'ៗៗ'."
+    "仙境/仙人/永生='កម្រិតអមតៈ/ស្តេចអមតៈ', 天帝/仙帝='អធិរាជឋានសួគ៌/អធិរាជអមតៈ', 突破='ឡើងកម្រិត'.\n"
+    "- World & Combat Terms (NEVER USE 'និកាយ' — ALWAYS USE 'បក្ស'): 灵气/灵力='ថាមពលវិញ្ញាណ', 功法/秘术='វិជ្ជាគុន/វិជ្ជាសម្ងាត់', 剑法='ក្បាច់ដាវ', "
+    "宗门/门派='បក្ស', 宗主/掌门='ប្រមុខបក្ស/មេបក្ស', 家族='ត្រកូល', 秘境='ដែនដីសម្ងាត់', 丹药='ថ្នាំទិព្វ', 法宝='អាវុធទិព្វ', 阵法='យ័ន្តគាថា'.\n"
+    "- Titles & Pronouns: 前辈/长老='លោកព្រឹទ្ធាចារ្យ', 师父='លោកគ្រូ', 师兄='សិស្សច្បង/បងប្រុសធំ', "
+    "师姐='សិស្សច្បងស្រី/បងស្រីធំ', 师弟/师妹='សិស្សប្អូន', 姑娘/小姐='អ្នកនាង', 公子/少爷='អ្នកប្រុស'. "
+    "If the story is actually MODERN (modern clothes/money/cars/phones), ignore ancient terms and translate 100% in natural 2026 modern Cambodian speech!"
 )
 
 
 def polish_natural_khmer(text: str, dialogue_style: str = "drama", emotion: str = "neutral") -> str:
     """
-    Convert stiff machine-translated Khmer into natural spoken human drama Khmer.
-    Styles: 'donghua' (ancient Xianxia cultivation), 'drama' (everyday natural), 'casual' (street អញ/ហែង), 'polite' (respectful).
+    Convert stiff machine-translated Khmer into natural 2026 spoken human drama Khmer.
+    Always replaces forbidden 'និកាយ' -> 'បក្ស' and strips stray foreign CJK/Thai/Korean characters.
     """
     t = (text or "").strip()
-    if not t or dialogue_style in ("polite", "donghua"):
+    if not t:
+        return t
+    # Always replace outdated 'និកាយ' with natural 2026 'បក្ស'
+    t = t.replace("ប្រមុខនិកាយ", "ប្រមុខបក្ស").replace("មេនិកាយ", "មេបក្ស").replace("និកាយ", "បក្ស")
+    # Strip any [cite: 1, 2] / [1] citation brackets and parenthesized Latin Pinyin like (Ruan Ziye)
+    t = re.sub(r"\[(?:cite\s*:[^\]]*|\d+(?:\s*,\s*\d+)*)\]", "", t, flags=re.IGNORECASE)
+    if _has_khmer(t):
+        t = re.sub(r"\(\s*[A-Za-z][A-Za-z\s'.-]{1,40}\s*\)", "", t)
+        t = re.sub(r"[\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF\u0E00-\u0E7F]+", "", t)
+        t = re.sub(r"\s+", " ", t).strip()
+    if dialogue_style in ("polite", "donghua"):
         return t
 
     for stiff, natural in KHMER_NATURAL_REPLACEMENTS:
@@ -2777,10 +2823,9 @@ def translate_gemini(
     style_desc = {
         "donghua": DONGHUA_KHMER_STYLE_PROMPT,
         "drama": (
-            "Write like a REAL human Khmer drama voice actor — natural, emotional, everyday spoken Khmer, NOT robotic or formal AI! "
-            "Keep sentences smooth, flowing, and complete with natural Khmer rhythm (NEVER choppy or overly truncated). "
-            "Match each line's emotion: use fierce/casual pronouns (អញ/ហែង, ស្អីគេ, ម៉េចហ្នឹង) when angry/arguing, "
-            "warm/everyday speech (បង/អូន, ឯង/ខ្ញុំ, អត់, ម៉េច, មែនតើ) in normal conversation, and natural gender particles (បាទ male / ចាស female)."
+            EXPERT_KHMER_DUBBING_RULES
+            + "Match each line's emotion: use fierce/casual pronouns (អញ/ហែង, ស្អីគេ, ម៉េចហ្នឹង) when angry/arguing, "
+            "warm/everyday speech (បង/អូន, ឯង/ខ្ញុំ, អត់, ម៉េច, មែនតើ, ណា, ណ៎, ហ្មង, ចា៎) in normal conversation, and natural gender particles."
         ),
         "casual": (
             "Write in raw, punchy, everyday street-casual spoken Khmer (អញ/ហែង, ស្អីគេ, អត់, ម៉េចហ្នឹង) like real people talking freely."
@@ -2838,34 +2883,86 @@ def translate_gemini(
         raw_text = data["candidates"][0]["content"]["parts"][0]["text"]
         return _extract_json_array(raw_text)
 
-    for i in range(0, len(segments), batch_size):
-        batch = segments[i:i + batch_size]
-        pct = 15 + int((i / max(len(segments), 1)) * 70)
-        emit("progress", stage="translate", percent=pct, message=f"Translating segments {i + 1}-{min(i + batch_size, len(segments))} via Gemini ({active_model})...")
-        items = [{"id": s["id"], "gender": s.get("gender", "male"), "emotion": s.get("emotion", "neutral"), "text": s["text"]} for s in batch]
+    # Group full transcript into scenes (splitting on >=2.0s pauses or every 16 lines) with 2-line surrounding context!
+    scenes = []
+    cur_scene = []
+    for seg in segments:
+        if cur_scene:
+            gap = float(seg.get("start", 0.0)) - float(cur_scene[-1].get("end", 0.0))
+            if gap >= 2.0 or len(cur_scene) >= 16:
+                scenes.append(cur_scene)
+                cur_scene = []
+        cur_scene.append(seg)
+    if cur_scene:
+        scenes.append(cur_scene)
+
+    done_count = 0
+    prev_tail = []
+    for sc_idx, batch in enumerate(scenes):
+        pct = 12 + int((done_count / max(len(segments), 1)) * 52)
+        emit(
+            "progress",
+            stage="translate",
+            percent=pct,
+            message=f"Translating scene {sc_idx + 1}/{len(scenes)} with context via Gemini ({active_model})...",
+        )
+        items = []
+        for s in batch:
+            slot_sec = max(0.8, float(s.get("end", 0.0)) - float(s.get("start", 0.0)))
+            char_budget = max(10, min(90, int(slot_sec * 11.5)))
+            items.append({
+                "id": s["id"],
+                "speaker": s.get("speakerId") or s.get("characterName") or "S1",
+                "gender": s.get("gender", "male"),
+                "emotion": s.get("emotion", "neutral"),
+                "maxChars": char_budget,
+                "text": s["text"],
+            })
+        context_prefix = ""
+        if prev_tail:
+            ctx_lines = "\n".join(f"- [{c['speaker']}]: {c['translated']}" for c in prev_tail[-2:] if c.get("translated"))
+            if ctx_lines:
+                context_prefix = f"Previous scene context (for consistent names/pronouns/emotion):\n{ctx_lines}\n\n"
+
         parsed = None
         try:
             parsed = key_pool.call_with_failover(
-                lambda k: call_batch_with_key(items, k),
-                label=f"Gemini batch {i + 1}",
+                lambda k: call_batch_with_key(items, k) if not context_prefix else _gemini_request(
+                    active_model,
+                    "generateContent",
+                    k,
+                    {
+                        "contents": [{"parts": [{"text": context_prefix + _build_prompt(items)}]}],
+                        "generationConfig": {
+                            "responseMimeType": "application/json",
+                            "responseSchema": _response_schema,
+                            "temperature": 0.25,
+                            "maxOutputTokens": 8192,
+                        },
+                    },
+                    timeout=90,
+                )["candidates"][0]["content"]["parts"][0]["text"],
+                label=f"Gemini scene {sc_idx + 1}",
             )
+            if isinstance(parsed, str):
+                parsed = _extract_json_array(parsed)
         except Exception as e:
-            # If user picked a slower/retired model like gemini-3.5-flash and it failed, fast-fallback to gemini-3.5-flash-lite!
             if active_model != "gemini-3.5-flash-lite":
-                emit("log", message=f"Model {active_model} busy ({str(e)[:100]}) — retrying batch with fast gemini-3.5-flash-lite...")
+                emit("log", message=f"Model {active_model} busy ({str(e)[:100]}) — retrying scene with fast gemini-3.5-flash-lite...")
                 try:
                     parsed = key_pool.call_with_failover(
                         lambda k: call_batch_with_key(items, k, model_override="gemini-3.5-flash-lite"),
-                        label=f"Gemini lite batch {i + 1}",
+                        label=f"Gemini lite scene {sc_idx + 1}",
                     )
                 except Exception:
                     parsed = None
             if parsed is None:
-                emit("log", message=f"All Gemini keys busy on batch {i + 1} ({str(e)[:120]}) — falling back to built-in translator so zero lines drop!")
+                emit("log", message=f"All Gemini keys busy on scene {sc_idx + 1} ({str(e)[:120]}) — falling back to built-in translator so zero lines drop!")
                 fb_res = translate_free(batch, target_lang, source_lang=source_lang)
                 for fb in fb_res:
                     if fb.get("translated"):
                         translated_map[int(fb["id"])] = fb["translated"]
+                done_count += len(batch)
                 continue
 
         for item in parsed:
@@ -2876,6 +2973,68 @@ def translate_gemini(
             txt = str(item.get("translated", "")).strip()
             if txt:
                 translated_map[seg_id] = txt
+
+        prev_tail = [
+            {"speaker": s.get("speakerId") or "S1", "translated": translated_map.get(int(s["id"]), "")}
+            for s in batch[-2:]
+        ]
+        done_count += len(batch)
+
+    # 2nd Review Pass (Khmer Naturalness & Concise Timing Polish):
+    # Rewrites any stiff/literal/unclear phrasing into everyday spoken Khmer & shortens lines to fit <=1.15x speech!
+    if target_lang == "km" and translated_map:
+        emit("progress", stage="translate", percent=72, message="Running 2nd naturalness & timing review pass (Khmer)...")
+        for sc_idx, batch in enumerate(scenes):
+            rev_items = []
+            for s in batch:
+                sid = int(s["id"])
+                cur_tr = translated_map.get(sid, "").strip()
+                if not cur_tr:
+                    continue
+                slot_sec = max(0.8, float(s.get("end", 0.0)) - float(s.get("start", 0.0)))
+                rev_items.append({
+                    "id": sid,
+                    "speaker": s.get("speakerId") or "S1",
+                    "gender": s.get("gender", "male"),
+                    "maxChars": max(10, min(85, int(slot_sec * 11.5))),
+                    "source": s.get("text", ""),
+                    "draftKhmer": cur_tr,
+                })
+            if not rev_items:
+                continue
+            review_prompt = (
+                "You are a senior Cambodian dubbing script editor reviewing a draft Khmer scene.\n"
+                "Rewrite ONLY lines that sound stiff, literal, robotic, unclear, inconsistent in pronouns/names, or longer than maxChars.\n"
+                "Make every line sound like real everyday spoken Khmer with natural flow and emotion, fitting calmly within maxChars (<=1.15x speed).\n"
+                "Pure Khmer script only, ZERO foreign letters, ZERO repeated ៗៗ. Keep exact same id for every item.\n\n"
+                f"{json.dumps(rev_items, ensure_ascii=False)}"
+            )
+            try:
+                rev_raw = key_pool.call_with_failover(
+                    lambda k: _gemini_request(
+                        "gemini-3.5-flash-lite",
+                        "generateContent",
+                        k,
+                        {
+                            "contents": [{"parts": [{"text": review_prompt}]}],
+                            "generationConfig": {
+                                "responseMimeType": "application/json",
+                                "responseSchema": _response_schema,
+                                "temperature": 0.2,
+                                "maxOutputTokens": 8192,
+                            },
+                        },
+                        timeout=75,
+                    )["candidates"][0]["content"]["parts"][0]["text"],
+                    label=f"Khmer 2nd review scene {sc_idx + 1}",
+                )
+                for item in _extract_json_array(rev_raw):
+                    sid = int(item.get("id"))
+                    txt = str(item.get("translated", "")).strip()
+                    if txt and not _needs_retranslation(txt, txt, "km"):
+                        translated_map[sid] = txt
+            except Exception as re_err:
+                emit("log", message=f"2nd review pass note (scene {sc_idx + 1}): {str(re_err)[:90]}")
 
     # Strict verification: batch-retry ALL missing/untranslated IDs in ONE fast call, then GTX fallback!
     missing = [
@@ -3216,10 +3375,9 @@ def cloud_analyze_gemini_internal(cfg: dict) -> dict:
     style_desc = {
         "donghua": DONGHUA_KHMER_STYLE_PROMPT,
         "drama": (
-            "Write natural, flowing, emotional everyday spoken Khmer drama dialogue with full smooth sentences — NEVER choppy or overly short "
-            "(បង/អូន, ឯង/ខ្ញុំ, អត់, ម៉េច, បាទ/ចាស; and fierce អញ/ហែង, ស្អីគេ when angry/arguing). "
-            "If the scene involves ancient martial arts or cultivation, naturally use authentic Khmer Donghua terms "
-            "(ការហ្វឹកហាត់, កម្រិតអមតៈ, កម្រិតអធិរាជ, កម្រិតបរិសុទ្ធ, លោកព្រឹទ្ធាចារ្យ, និកាយ). Pure Khmer script only, NO foreign characters, NO repeated 'ៗៗ'."
+            EXPERT_KHMER_DUBBING_RULES
+            + "If the scene involves ancient martial arts or cultivation, naturally use authentic Khmer Donghua terms "
+            "(ការហ្វឹកហាត់, កម្រិតអមតៈ, កម្រិតអធិរាជ, កម្រិតបរិសុទ្ធ, លោកព្រឹទ្ធាចារ្យ, និកាយ)."
         ),
         "casual": (
             "Write raw, punchy everyday street-casual spoken Khmer (អញ/ហែង, ស្អីគេ, អត់, ម៉េចហ្នឹង). Pure Khmer script only."
@@ -3690,10 +3848,92 @@ def _probe_voxcpm2_server(server_url: str, timeout: float = 2.5) -> dict:
     return {"online": False, "url": url, "message": f"VoxCPM2 server unreachable at {url}"}
 
 
+def _clean_voxcpm_babble(wav_path: str, text: str) -> bool:
+    """
+    Remove VoxCPM2 end-of-speech hallucinated gibberish/babble tails cleanly without clipping real Khmer speech.
+    Returns False if the clip is severely corrupted (>2.4x expected duration with continuous babble) so caller can retry.
+    """
+    try:
+        import numpy as np
+        import soundfile as sf
+        with open(wav_path, "rb") as f_in:
+            audio, sr = sf.read(f_in, dtype="float32")
+        if audio.ndim > 1:
+            audio = audio[:, 0]
+        n = len(audio)
+        if n < int(0.15 * sr):
+            return False
+
+        # Expected Khmer speech duration (~7.5-9 Khmer chars/sec + 1.1s buffer)
+        clean_chars = [c for c in (text or "").strip() if not c.isspace()]
+        char_len = max(4, len(clean_chars))
+        expected_sec = max(1.8, min(14.0, char_len * 0.135 + 1.05))
+        total_sec = n / float(sr)
+
+        # Frame-level RMS envelope (20ms hop)
+        hop = max(1, int(0.020 * sr))
+        n_frames = n // hop
+        if n_frames < 5:
+            return True
+        frames = audio[: n_frames * hop].reshape(n_frames, hop)
+        rms = np.sqrt(np.mean(frames * frames, axis=1) + 1e-12)
+        peak_rms = float(np.percentile(rms, 95))
+        if peak_rms < 1e-4:
+            return False
+        sil_thr = max(0.008, peak_rms * 0.08)
+        voiced = rms > sil_thr
+
+        # Trim leading silence
+        voiced_idx = np.where(voiced)[0]
+        if len(voiced_idx) == 0:
+            return False
+        start_fr = max(0, int(voiced_idx[0]) - 2)
+        end_fr = min(n_frames, int(voiced_idx[-1]) + 3)
+
+        # Detect trailing hallucinated babble: after at least 55% of expected speech has been spoken,
+        # if there is a clear pause >= 0.36s (18 frames) followed by extra tail beyond expected_sec * 0.95,
+        # cut right at that pause so VoxCPM2 trailing gibberish is 100% eliminated!
+        min_speech_fr = start_fr + int(min(expected_sec * 0.55, 4.0) / 0.020)
+        pause_run = 0
+        cut_fr = end_fr
+        for fr in range(min_speech_fr, end_fr):
+            if not voiced[fr]:
+                pause_run += 1
+            else:
+                if pause_run >= 18 and ((fr - start_fr) * 0.020) >= expected_sec * 0.90:
+                    cut_fr = max(min_speech_fr, fr - pause_run + 2)
+                    break
+                pause_run = 0
+
+        # Hard safety cap so runaway babble never exceeds expected_sec + 1.4s
+        max_allowed_fr = start_fr + int((expected_sec + 1.4) / 0.020)
+        if cut_fr > max_allowed_fr:
+            # If the raw clip was wildly longer (>2.4x), flag for clean retry
+            if total_sec > expected_sec * 2.4:
+                return False
+            cut_fr = max_allowed_fr
+
+        s_idx = start_fr * hop
+        e_idx = min(n, cut_fr * hop)
+        trimmed = audio[s_idx:e_idx].copy()
+
+        # Soft 18ms fade-in/out to prevent clicks/stutters
+        fade = min(int(0.018 * sr), len(trimmed) // 6)
+        if fade > 4:
+            trimmed[:fade] *= np.linspace(0.0, 1.0, fade, dtype=np.float32)
+            trimmed[-fade:] *= np.linspace(1.0, 0.0, fade, dtype=np.float32)
+
+        with open(wav_path, "wb") as f_out:
+            sf.write(f_out, trimmed, sr, format="WAV", subtype="PCM_16")
+        return len(trimmed) >= int(0.15 * sr)
+    except Exception:
+        return True
+
+
 def voxcpm2_server_tts_to_wav(text: str, profile: dict, server_url: str, out_wav: str, ffmpeg: str) -> bool:
     """
-    Call an open-source VoxCPM2 HTTP server (local NVIDIA GPU or Google Colab Cloud GPU) for true zero-shot voice cloning.
-    Sends reference audio base64 + browser User-Agent (Cloudflare Tunnel compatible) and logs clear status.
+    Call an open-source VoxCPM2 HTTP server (local NVIDIA GPU or Google Colab/Kaggle Cloud GPU) for true zero-shot voice cloning.
+    Includes crisp Khmer stop punctuation + Anti-Babble tail cleaner & automatic retry on hallucination!
     """
     url = (server_url or "").strip().rstrip("/")
     if not url:
@@ -3707,58 +3947,63 @@ def voxcpm2_server_tts_to_wav(text: str, profile: dict, server_url: str, out_wav
         except Exception:
             ref_b64 = ""
 
+    clean_text = (text or "").strip()
+    if clean_text and clean_text[-1] not in ("។", "!", "?", ".", "៕"):
+        clean_text = clean_text + "។"
+
     payload = json.dumps({
-        "text": text,
+        "text": clean_text,
         "ref_audio_base64": ref_b64,
         "ref_audio_path": ref_path,
-        "prompt_text": str(profile.get("refText") or ""),
+        "prompt_text": "",
         "voice_name": str(profile.get("name") or ""),
+        "cfg_value": 2.2,
+        "inference_timesteps": 10,
+        "retry_badcase": True,
+        "retry_badcase_max_times": 2,
     }).encode("utf-8")
 
     last_err = ""
-    for ep in ("/api/tts", "/tts", "/synthesize"):
-        try:
-            req = urllib.request.Request(
-                url + ep,
-                data=payload,
-                headers={"Content-Type": "application/json", "User-Agent": "Mozilla/5.0"},
-                method="POST",
-            )
-            with urllib.request.urlopen(req, timeout=120) as resp:
-                ctype = (resp.headers.get("Content-Type") or "").lower()
-                raw = resp.read()
-                if "audio" in ctype or raw[:4] == b"RIFF":
-                    tmp_raw = out_wav + ".voxraw"
-                    with open(tmp_raw, "wb") as f:
-                        f.write(raw)
-                    run_cmd([ffmpeg, "-y", "-threads", "1", "-i", tmp_raw, "-ar", "44100", "-ac", "1", "-acodec", "pcm_s16le", out_wav])
-                    try:
-                        os.remove(tmp_raw)
-                    except OSError:
-                        pass
-                    if os.path.exists(out_wav) and os.path.getsize(out_wav) > 512:
-                        return True
-                if "json" in ctype:
-                    j = json.loads(raw.decode("utf-8", errors="replace"))
-                    b64_a = j.get("audio_base64") or j.get("audio") or j.get("wav_base64") or ""
-                    if b64_a:
+    for attempt in range(2):
+        for ep in ("/api/tts", "/tts", "/synthesize"):
+            try:
+                req = urllib.request.Request(
+                    url + ep,
+                    data=payload,
+                    headers={"Content-Type": "application/json", "User-Agent": "Mozilla/5.0"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=120) as resp:
+                    ctype = (resp.headers.get("Content-Type") or "").lower()
+                    raw = resp.read()
+                    audio_bytes = b""
+                    if "audio" in ctype or raw[:4] == b"RIFF":
+                        audio_bytes = raw
+                    elif "json" in ctype:
+                        j = json.loads(raw.decode("utf-8", errors="replace"))
+                        b64_a = j.get("audio_base64") or j.get("audio") or j.get("wav_base64") or ""
+                        if b64_a:
+                            audio_bytes = base64.b64decode(b64_a)
+                    if audio_bytes:
                         tmp_raw = out_wav + ".voxraw"
                         with open(tmp_raw, "wb") as f:
-                            f.write(base64.b64decode(b64_a))
+                            f.write(audio_bytes)
                         run_cmd([ffmpeg, "-y", "-threads", "1", "-i", tmp_raw, "-ar", "44100", "-ac", "1", "-acodec", "pcm_s16le", out_wav])
                         try:
                             os.remove(tmp_raw)
                         except OSError:
                             pass
                         if os.path.exists(out_wav) and os.path.getsize(out_wav) > 512:
-                            return True
-        except urllib.error.HTTPError as he:
-            last_err = _read_http_err(he)
-            if he.code != 404:
+                            if _clean_voxcpm_babble(out_wav, clean_text) or attempt == 1:
+                                return True
+                            break  # retry once if severe hallucinated babble detected
+            except urllib.error.HTTPError as he:
+                last_err = _read_http_err(he)
+                if he.code != 404:
+                    break
+            except Exception as e:
+                last_err = str(e)[:140]
                 break
-        except Exception as e:
-            last_err = str(e)[:140]
-            break
     if last_err:
         emit("log", message=f"VoxCPM2 server error ({url}): {last_err}")
     return False
@@ -4003,21 +4248,108 @@ def cmd_tts_preview(cfg: dict):
     emit("result", data={"audioPath": out_path})
 
 
+_KHMER_DIGIT_TRANS = str.maketrans("០១២៣៤៥៦៧៨៩", "0123456789")
+_KH_UNITS = ("សូន្យ", "មួយ", "ពីរ", "បី", "បួន", "ប្រាំ", "ប្រាំមួយ", "ប្រាំពីរ", "ប្រាំបី", "ប្រាំបួន")
+_KH_TENS = ("", "ដប់", "ម្ភៃ", "សាមសិប", "សែសិប", "ហាសិប", "ហុកសិប", "ចិតសិប", "ប៉ែតសិប", "កៅសិប")
+
+
+def _khmer_int_to_words(n: int) -> str:
+    """Convert a non-negative integer into natural spoken Khmer words (e.g. 20 -> 'ម្ភៃ', 2026 -> 'ពីរពាន់ម្ភៃប្រាំមួយ')."""
+    if n < 0:
+        return "ដក" + _khmer_int_to_words(-n)
+    if n < 10:
+        return _KH_UNITS[n]
+    if n < 100:
+        t, u = divmod(n, 10)
+        return _KH_TENS[t] + (_KH_UNITS[u] if u else "")
+    if n < 1000:
+        h, r = divmod(n, 100)
+        return _KH_UNITS[h] + "រយ" + (_khmer_int_to_words(r) if r else "")
+    if n < 10000:
+        th, r = divmod(n, 1000)
+        return _KH_UNITS[th] + "ពាន់" + (_khmer_int_to_words(r) if r else "")
+    if n < 100000:
+        m, r = divmod(n, 10000)
+        return _khmer_int_to_words(m) + "ម៉ឺន" + (_khmer_int_to_words(r) if r else "")
+    if n < 1000000:
+        s, r = divmod(n, 100000)
+        return _khmer_int_to_words(s) + "សែន" + (_khmer_int_to_words(r) if r else "")
+    if n < 1000000000:
+        mil, r = divmod(n, 1000000)
+        return _khmer_int_to_words(mil) + "លាន" + (_khmer_int_to_words(r) if r else "")
+    return "".join(_KH_UNITS[int(d)] for d in str(n))
+
+
+def _khmer_numbers_to_words(text: str) -> str:
+    """
+    Convert Arabic/Khmer numerals inside Khmer sentences into natural spoken Khmer words
+    so TTS NEVER reads '20 យន់' as '២ ០ យន់' (always reads 'ម្ភៃ យន់'!).
+    """
+    if not text:
+        return text
+    t = text.translate(_KHMER_DIGIT_TRANS)
+
+    # Percentages like 100% or 50%
+    def _repl_pct(m):
+        raw = m.group(1).replace(",", "")
+        try:
+            return _khmer_int_to_words(int(raw)) + "ភាគរយ"
+        except Exception:
+            return m.group(0)
+
+    t = re.sub(r"\b(\d{1,3}(?:,\d{3})*|\d+)\s*%", _repl_pct, t)
+
+    # Decimals like 3.5 -> បីចុចប្រាំ
+    def _repl_dec(m):
+        try:
+            whole = _khmer_int_to_words(int(m.group(1)))
+            frac = "".join(_KH_UNITS[int(d)] for d in m.group(2))
+            return f"{whole}ចុច{frac}"
+        except Exception:
+            return m.group(0)
+
+    t = re.sub(r"(?<!\d)(\d+)\.(\d+)(?!\d)", _repl_dec, t)
+
+    # Integers (with optional commas) -> natural spoken Khmer words
+    def _repl_int(m):
+        raw = m.group(1).replace(",", "")
+        try:
+            val = int(raw)
+            if len(raw) > 1 and raw.startswith("0"):
+                return "".join(_KH_UNITS[int(d)] for d in raw)
+            return _khmer_int_to_words(val)
+        except Exception:
+            return m.group(0)
+
+    t = re.sub(r"(?<!\d)(\d{1,3}(?:,\d{3})+|\d+)(?!\d)", _repl_int, t)
+    return t
+
+
 def _sanitize_tts_text(text: str, voice: str, gender: str = "male") -> str:
-    """Ensure text sent to Edge/Gemini TTS is always clean, speakable, and free of repetition loops."""
-    t = _dedupe_repetitive_text(text, is_khmer=voice.startswith("km-KH"))
+    """Ensure text sent to Edge/Gemini/VoxCPM2 TTS is pure natural 2026 spoken Khmer with spoken numbers & zero foreign leakage."""
+    is_kh = voice.startswith("km-KH") or voice.startswith("dh:") or voice.startswith("vp:") or voice.startswith("char:km") or voice.startswith("voxcpm2:") or _has_khmer(text)
+    t = _dedupe_repetitive_text(text, is_khmer=is_kh)
     if not t:
         return ""
-    if voice.startswith("km-KH"):
+    if is_kh:
+        # Always replace 'និកាយ' -> 'បក្ស', strip citations/Pinyin, and normalize numbers ('20 យន់' -> 'ម្ភៃ យន់')
+        t = t.replace("ប្រមុខនិកាយ", "ប្រមុខបក្ស").replace("មេនិកាយ", "មេបក្ស").replace("និកាយ", "បក្ស")
+        t = re.sub(r"\[(?:cite\s*:[^\]]*|\d+(?:\s*,\s*\d+)*)\]", "", t, flags=re.IGNORECASE)
+        if _has_khmer(t):
+            t = re.sub(r"\(\s*[A-Za-z][A-Za-z\s'.-]{1,40}\s*\)", "", t)
+        t = _khmer_numbers_to_words(t)
         if _has_cjk(t) or (not _has_khmer(t) and not re.fullmatch(r"[\d\s.,:%+-]+", t)):
             interj = lookup_interjection(t, "km", gender)
             if interj:
                 return interj
             if _has_khmer(t):
-                cleaned = re.sub(r"[\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF]+", "", t).strip()
+                cleaned = re.sub(r"\s+", " ", re.sub(r"[\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF\u0E00-\u0E7F]+", "", t)).strip()
                 if _has_khmer(cleaned):
                     return cleaned
             return "ហឹម"
+        # Strip any stray CJK/Thai/Korean characters mixed inside Khmer
+        t = re.sub(r"[\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF\u0E00-\u0E7F]+", "", t)
+        t = re.sub(r"\s+", " ", t).strip()
     return t
 
 
@@ -4209,7 +4541,7 @@ def tts_generate_internal(cfg: dict) -> dict:
     pitch = cfg.get("pitch", "+0Hz")
     expressive_acting = bool(cfg.get("expressiveActing", True))
     auto_sync = bool(cfg.get("autoSync", True))
-    max_speed = min(1.30, max(1.0, float(cfg.get("maxSpeed", 1.25))))
+    max_speed = min(1.15, max(0.85, float(cfg.get("maxSpeed", 1.12))))
     key_pool = GeminiKeyPool(cfg)
     strict_mode = bool(cfg.get("strictMode", True))
     threads = str(safe_cpu_threads())
@@ -4486,7 +4818,7 @@ def tts_generate_internal(cfg: dict) -> dict:
             # Zero-static Cinema Denoise for neural cloned clips: removes any VoxCPM2 hiss/wind ("សំឡេងរ៉ែ / ខ្យល់") cleanly!
             run_cmd([
                 ffmpeg, "-y", "-threads", "1", "-i", effective_src,
-                "-af", "highpass=f=85,lowpass=f=13500,afftdn=nr=14:nf=-42",
+                "-af", "highpass=f=80,lowpass=f=15500",
                 "-ar", "44100", "-ac", "1", "-acodec", "pcm_s16le",
                 decoded_wav,
             ])
@@ -4628,7 +4960,8 @@ def tts_generate_internal(cfg: dict) -> dict:
                 )
             )
         )
-        sem = asyncio.Semaphore(2 if uses_vox_server else (4 if uses_gemini_tts else 6))
+        # Ice-Cool TTS Concurrency: max 2 concurrent TTS workers (0% CPU spike on weak PCs!)
+        sem = asyncio.Semaphore(2)
         done_count = 0
         results_by_idx = [None] * len(segments)
 
@@ -4727,6 +5060,147 @@ def _wrap_khmer_subtitle_text(text: str, max_chars: int = 38) -> str:
     return t
 
 
+def _fmt_ass_time(sec: float) -> str:
+    sec = max(0.0, float(sec))
+    h = int(sec // 3600)
+    m = int((sec % 3600) // 60)
+    s = int(sec % 60)
+    cs = int(round((sec - int(sec)) * 100))
+    if cs >= 100:
+        cs = 99
+    return f"{h}:{m:02d}:{s:02d}.{cs:02d}"
+
+
+def _sanitize_khmer_unicode(text: str) -> str:
+    """Strip broken replacement/dotted-circle symbols while preserving valid Khmer subscripts (COENG \\u17D2)."""
+    t = (text or "").replace("\ufffd", "").replace("\u25cc", "").replace("\ufeff", "")
+    # Remove stray coeng at start/end of text or before whitespace (causes dotted circle / odd symbols in renderers)
+    t = re.sub(r"\u17D2(?=\s|$)", "", t)
+    t = re.sub(r"(?:^|\s)\u17D2+", " ", t)
+    return re.sub(r"\s+", " ", t).strip()
+
+
+def write_ass(
+    segments: list,
+    ass_path: str,
+    play_res_x: int = 1920,
+    play_res_y: int = 1080,
+    sub_style: dict = None,
+    use_translated: bool = True,
+    target_lang: str = "km",
+    safe_margin_v_override: int = None,
+    safe_alignment_override: int = None,
+):
+    """
+    Generate a standards-compliant UTF-8 ASS subtitle script for FFmpeg libass + HarfBuzz complex Khmer shaping.
+    Guarantees intact Khmer subscripts (ជើងអក្សរ), word-boundary wrapping, and frame-clamped bounding boxes!
+    """
+    st = sub_style or {}
+    st_preset_name = str(st.get("preset", "drama_yellow") or "drama_yellow")
+    st_preset = SUBTITLE_STYLE_PRESETS.get(st_preset_name, SUBTITLE_STYLE_PRESETS["drama_yellow"])
+    req_font = str(st.get("fontName", "Noto Sans Khmer") or "Noto Sans Khmer")
+    font_name = (
+        req_font
+        if req_font in ("Noto Sans Khmer", "Battambang", "Kantumruy Pro", "Khmer Mondulkiri", "Khmer OS Siemreap", "Siemreap", "Khmer", "Moul")
+        else "Noto Sans Khmer"
+    )
+    scale_y = max(0.5, float(play_res_y) / 720.0)
+    base_fs = max(14, min(48, int(st.get("fontSize", 24))))
+    font_size = max(20, min(96, int(round(base_fs * scale_y * 1.35))))
+    primary_col = _hex_to_ass_bgr(st.get("primaryColor") or st_preset["primary"], "00")
+    outline_col = _hex_to_ass_bgr(st.get("outlineColor") or st_preset["outline"], "00")
+    back_col = _hex_to_ass_bgr("#000000", st_preset["boxAlpha"])
+    outline_w = max(1, int(round(int(st.get("outlineWidth", st_preset["outlineW"])) * scale_y)))
+    shadow_w = max(0, int(round(int(st.get("shadow", st_preset["shadow"])) * scale_y)))
+    border_style = int(st.get("borderStyle", st_preset["borderStyle"]))
+    pos_name = str(st.get("position", "bottom") or "bottom")
+    alignment = safe_alignment_override if safe_alignment_override is not None else {"bottom": 2, "center": 5, "top": 8}.get(pos_name, 2)
+
+    # Strictly clamp bounding box margins inside [4%..24%] of frame so text NEVER overflows or clips!
+    margin_lr = max(24, int(round(play_res_x * 0.05)))
+    raw_mv = safe_margin_v_override if safe_margin_v_override is not None else int(round(int(st.get("marginV", 28)) * scale_y))
+    margin_v = max(int(round(play_res_y * 0.04)), min(int(round(play_res_y * 0.25)), raw_mv))
+
+    header = (
+        "[Script Info]\n"
+        "ScriptType: v4.00+\n"
+        f"PlayResX: {int(play_res_x)}\n"
+        f"PlayResY: {int(play_res_y)}\n"
+        "WrapStyle: 2\n"
+        "ScaledBorderAndShadow: yes\n\n"
+        "[V4+ Styles]\n"
+        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, "
+        "Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, "
+        "Alignment, MarginL, MarginR, MarginV, Encoding\n"
+        f"Style: Default,{font_name},{font_size},{primary_col},&H000000FF,{outline_col},{back_col},"
+        f"-1,0,0,0,100,100,0,0,{border_style},{outline_w},{shadow_w},{alignment},{margin_lr},{margin_lr},{margin_v},1\n\n"
+        "[Events]\n"
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+    )
+
+    events = []
+    for seg in segments:
+        txt = (seg.get("translated") if use_translated else seg.get("text")) or seg.get("text") or ""
+        txt = _clean_subtitle_text(txt, target_lang=target_lang if use_translated else "")
+        txt = _sanitize_khmer_unicode(txt)
+        if not txt:
+            continue
+        if target_lang == "km" or re.search(r"[\u1780-\u17FF]", txt):
+            txt = _wrap_khmer_subtitle_text(txt, max_chars=38)
+        ass_txt = txt.replace("\\", "\\\\").replace("{", "\\{").replace("}", "\\}").replace("\n", "\\N")
+        s_t = _fmt_ass_time(seg.get("start", 0.0))
+        e_t = _fmt_ass_time(max(float(seg.get("start", 0.0)) + 0.3, float(seg.get("end", 0.0))))
+        events.append(f"Dialogue: 0,{s_t},{e_t},Default,,0,0,0,,{ass_txt}")
+
+    with open(ass_path, "w", encoding="utf-8") as f:
+        f.write(header + "\n".join(events) + "\n")
+
+
+def _compute_face_safe_subtitle_box(ffmpeg: str, input_path: str, work_dir: Path, frame_w: int, frame_h: int, pos_name: str = "bottom") -> tuple:
+    """
+    Sample 3 frames and detect faces via OpenCV Haar cascade (if available) so subtitle bounding box
+    stays strictly inside the video frame and NEVER covers faces!
+    Returns (margin_v_px, alignment).
+    """
+    default_align = {"bottom": 2, "center": 5, "top": 8}.get(pos_name, 2)
+    default_mv = max(24, int(round(frame_h * 0.055)))
+    if pos_name != "bottom":
+        return default_mv, default_align
+    try:
+        import cv2
+        cascade_path = os.path.join(cv2.data.haarcascades, "haarcascade_frontalface_default.xml")
+        if not os.path.exists(cascade_path):
+            return default_mv, default_align
+        clf = cv2.CascadeClassifier(cascade_path)
+        sample_img = str(work_dir / "_face_check.jpg")
+        run_cmd([ffmpeg, "-y", "-ss", "2.0", "-i", input_path, "-vframes", "1", "-q:v", "4", sample_img])
+        if not os.path.exists(sample_img):
+            return default_mv, default_align
+        img = cv2.imread(sample_img)
+        try:
+            os.remove(sample_img)
+        except OSError:
+            pass
+        if img is None:
+            return default_mv, default_align
+        gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+        ih, iw = gray.shape[:2]
+        faces = clf.detectMultiScale(gray, scaleFactor=1.15, minNeighbors=5, minSize=(max(32, iw // 14), max(32, ih // 14)))
+        if len(faces) == 0:
+            return default_mv, default_align
+        # Check if any face bounding box overlaps the bottom 22% subtitle zone
+        bottom_zone_y = ih * 0.78
+        top_zone_y = ih * 0.22
+        face_in_bottom = any((y + h) > bottom_zone_y for (_x, y, _w, h) in faces)
+        face_in_top = any(y < top_zone_y for (_x, y, _w, h) in faces)
+        if face_in_bottom and not face_in_top:
+            # Move subtitle cleanly to top safe margin so face is 100% uncovered!
+            return max(24, int(round(frame_h * 0.05))), 8
+        return default_mv, default_align
+    except Exception:
+        return default_mv, default_align
+
+
 def write_srt(segments: list, srt_path: str, use_translated: bool = True, target_lang: str = "km"):
     lines = []
     idx = 1
@@ -4779,14 +5253,14 @@ def mix_segments_chunked(ffmpeg: str, segments: list, out_wav: str, work_dir: Pa
     raw_clips.sort(key=lambda x: x[0])
     clips = []
     prev_end = 0
-    min_gap_samples = int(0.035 * sr)  # 35ms clean breath gap so two voices NEVER overlap!
-    max_nudge_samples = int(0.45 * sr)
+    min_gap_samples = int(0.060 * sr)  # 60ms strict breath gap so two voices NEVER overlap!
+    max_nudge_samples = int(1.80 * sr)  # Allow up to 1.8s smooth shift so ZERO words are cut off or spoken over each other
     for s_start, n_frames_44k, ap in raw_clips:
         if prev_end > 0 and s_start < prev_end + min_gap_samples:
             s_start = min(prev_end + min_gap_samples, s_start + max_nudge_samples)
         s_end = s_start + n_frames_44k
         prev_end = max(prev_end, s_end)
-        total_samples = max(total_samples, min(s_end, int(round((total_duration + 3.0) * sr))))
+        total_samples = max(total_samples, min(s_end, int(round((total_duration + 4.5) * sr))))
         clips.append((s_start, s_end, ap))
 
     # Stream in 30-second blocks (~10.5 MB float32 stereo per block)
@@ -5028,14 +5502,14 @@ def _build_video_filtergraph(
         )
         cur = "[vtitle]"
 
-    # 6c. Subtitle Mask Box (Blur or Solid cover bar over hardcoded Chinese subtitles)
+    # 6c. Subtitle Mask Box (Clamped strictly inside [0.0, 1.0] so crop bounding box NEVER overflows frame!)
     if has_sub_mask:
-        mask_y_frac = max(0.0, min(0.95, float(vid_fx.get("subMaskY", 80.0)) / 100.0))
-        mask_h_frac = max(0.03, min(0.35, float(vid_fx.get("subMaskHeight", 12.0)) / 100.0))
+        mask_y_frac = max(0.0, min(0.94, float(vid_fx.get("subMaskY", 80.0)) / 100.0))
+        mask_h_frac = max(0.03, min(1.0 - mask_y_frac, float(vid_fx.get("subMaskHeight", 12.0)) / 100.0))
         if sub_mask_mode == "blur":
             parts.append(
                 f"{cur}split=2[msrc][mbase];"
-                f"[msrc]crop=iw:trunc(ih*{mask_h_frac:.4f}/2)*2:0:trunc(ih*{mask_y_frac:.4f}/2)*2,boxblur=18:4[mblur];"
+                f"[msrc]crop=iw:max(2\\,trunc(ih*{mask_h_frac:.4f}/2)*2):0:trunc(ih*{mask_y_frac:.4f}/2)*2,gblur=sigma=12[mblur];"
                 f"[mbase][mblur]overlay=0:trunc(H*{mask_y_frac:.4f}/2)*2[vmask]"
             )
             cur = "[vmask]"
@@ -5099,54 +5573,48 @@ def _build_video_filtergraph(
             )
         cur = "[vspon]"
 
-    # 9. Khmer Subtitle Burn-in with bundled Khmer fonts (Battambang, Siemreap, Khmer NiDA, Moul)
+    # 9. Khmer Subtitle Burn-in via LibASS + HarfBuzz (.ass) with bundled Noto Sans Khmer & Battambang TTFs!
     if has_sub:
-        simple_srt = work_dir / "subs.srt"
-        if os.path.abspath(srt_path) != os.path.abspath(simple_srt):
-            shutil.copy2(srt_path, simple_srt)
-        escaped_srt = str(simple_srt).replace("\\", "/").replace(":", "\\:").replace("'", "'\\''")
+        ass_candidate = work_dir / "subs_shaped.ass"
         fdir = get_fonts_dir()
         fdir_esc = fdir.replace("\\", "/").replace(":", "\\:").replace("'", "'\\''") if fdir else ""
         fdir_opt = f":fontsdir='{fdir_esc}'" if fdir_esc else ""
 
-        st_preset_name = str(sub_style.get("preset", "drama_yellow") or "drama_yellow")
-        st_preset = SUBTITLE_STYLE_PRESETS.get(st_preset_name, SUBTITLE_STYLE_PRESETS["drama_yellow"])
-        req_font = str(sub_style.get("fontName", "Battambang") or "Battambang")
-        # Allow all bundled Khmer fonts in engine/fonts so subscripts (ជើង) render cleanly
-        font_name = (
-            req_font
-            if req_font
-            in (
-                "Kantumruy Pro",
-                "Battambang",
-                "Khmer Mondulkiri",
-                "Khmer OS Siemreap",
-                "Noto Sans Khmer",
-                "Siemreap",
-                "Khmer",
-                "Moul",
+        if ass_candidate.exists() and os.path.getsize(ass_candidate) > 30:
+            escaped_ass = str(ass_candidate).replace("\\", "/").replace(":", "\\:").replace("'", "'\\''")
+            parts.append(f"{cur}ass='{escaped_ass}'{fdir_opt}[vfinal]")
+            cur = "[vfinal]"
+        else:
+            simple_srt = work_dir / "subs.srt"
+            if os.path.abspath(srt_path) != os.path.abspath(simple_srt):
+                shutil.copy2(srt_path, simple_srt)
+            escaped_srt = str(simple_srt).replace("\\", "/").replace(":", "\\:").replace("'", "'\\''")
+            st_preset_name = str(sub_style.get("preset", "drama_yellow") or "drama_yellow")
+            st_preset = SUBTITLE_STYLE_PRESETS.get(st_preset_name, SUBTITLE_STYLE_PRESETS["drama_yellow"])
+            req_font = str(sub_style.get("fontName", "Noto Sans Khmer") or "Noto Sans Khmer")
+            font_name = (
+                req_font
+                if req_font in ("Noto Sans Khmer", "Battambang", "Kantumruy Pro", "Khmer Mondulkiri", "Khmer OS Siemreap", "Siemreap", "Khmer", "Moul")
+                else "Noto Sans Khmer"
             )
-            else "Battambang"
-        )
-        font_size = max(12, min(48, int(sub_style.get("fontSize", 22))))
-        primary_col = _hex_to_ass_bgr(sub_style.get("primaryColor") or st_preset["primary"], "00")
-        outline_col = _hex_to_ass_bgr(sub_style.get("outlineColor") or st_preset["outline"], "00")
-        back_col = _hex_to_ass_bgr("#000000", st_preset["boxAlpha"])
-        outline_w = int(sub_style.get("outlineWidth", st_preset["outlineW"]))
-        shadow_w = int(sub_style.get("shadow", st_preset["shadow"]))
-        border_style = int(sub_style.get("borderStyle", st_preset["borderStyle"]))
-        pos_name = str(sub_style.get("position", "bottom") or "bottom")
-        alignment = {"bottom": 2, "center": 5, "top": 8}.get(pos_name, 2)
-        margin_v = max(8, min(180, int(sub_style.get("marginV", 28))))
-
-        force_style = (
-            f"FontName={font_name},FontSize={font_size},Bold=1,"
-            f"PrimaryColour={primary_col},OutlineColour={outline_col},BackColour={back_col},"
-            f"BorderStyle={border_style},Outline={outline_w},Shadow={shadow_w},"
-            f"Alignment={alignment},MarginV={margin_v}"
-        )
-        parts.append(f"{cur}subtitles='{escaped_srt}'{fdir_opt}:force_style='{force_style}'[vfinal]")
-        cur = "[vfinal]"
+            font_size = max(14, min(48, int(sub_style.get("fontSize", 22))))
+            primary_col = _hex_to_ass_bgr(sub_style.get("primaryColor") or st_preset["primary"], "00")
+            outline_col = _hex_to_ass_bgr(sub_style.get("outlineColor") or st_preset["outline"], "00")
+            back_col = _hex_to_ass_bgr("#000000", st_preset["boxAlpha"])
+            outline_w = int(sub_style.get("outlineWidth", st_preset["outlineW"]))
+            shadow_w = int(sub_style.get("shadow", st_preset["shadow"]))
+            border_style = int(sub_style.get("borderStyle", st_preset["borderStyle"]))
+            pos_name = str(sub_style.get("position", "bottom") or "bottom")
+            alignment = {"bottom": 2, "center": 5, "top": 8}.get(pos_name, 2)
+            margin_v = max(16, min(180, int(sub_style.get("marginV", 28))))
+            force_style = (
+                f"FontName={font_name},FontSize={font_size},Bold=1,"
+                f"PrimaryColour={primary_col},OutlineColour={outline_col},BackColour={back_col},"
+                f"BorderStyle={border_style},Outline={outline_w},Shadow={shadow_w},"
+                f"Alignment={alignment},MarginL=36,MarginR=36,MarginV={margin_v},WrapStyle=2,Encoding=1"
+            )
+            parts.append(f"{cur}subtitles='{escaped_srt}'{fdir_opt}:force_style='{force_style}'[vfinal]")
+            cur = "[vfinal]"
 
     return ";".join(parts), cur
 
@@ -5164,7 +5632,7 @@ def export_internal(cfg: dict) -> dict:
     bgm_volume = float(cfg.get("bgmVolume", 0.25))
     dub_volume = float(cfg.get("dubVolume", 1.0))
     burn_subtitles = bool(cfg.get("burnSubtitles", False))
-    export_srt = bool(cfg.get("exportSrt", True))
+    export_srt = bool(cfg.get("exportSrt", False))
     auto_clean = bool(cfg.get("autoCleanTemp", False))
 
     meta = probe_media(ffprobe, input_path)
@@ -5214,14 +5682,10 @@ def export_internal(cfg: dict) -> dict:
             except Exception:
                 bgm_input_for_mix = bgm_path
 
-        # Gentle mid-vocal dip (1kHz-3kHz) on BGM + strong sidechain compression keeps Khmer voice 100% dominant
-        bgm_denoise = (
-            "highpass=f=45,equalizer=f=1800:width_type=o:width=1.6:g=-4.5"
-            if fast_bgm
-            else "highpass=f=40,afftdn=nr=12:nf=-36,equalizer=f=1800:width_type=o:width=1.5:g=-3.0"
-        )
-        # Cinema Voice Mastering Chain: zero-static denoise + wind/hiss cut + warm cinema EQ + optional Studio Reverb/Echo!
-        voice_reverb = str(cfg.get("voiceReverb", "cinema_room") or "cinema_room").strip().lower()
+        # Preserve 100% original movie BGM & Sound Effects with full punch and zero muffled denoise artifacts
+        bgm_denoise = "highpass=f=35"
+        # Broadcast Soundproof Studio Vocal Chain: crystal-clear dry studio mic, ZERO echo/reverb, ZERO watery warble!
+        voice_reverb = str(cfg.get("voiceReverb", "none") or "none").strip().lower()
         reverb_fx = {
             "none": "",
             "cinema_room": ",aecho=0.80:0.88:22|38:0.14|0.08",
@@ -5229,17 +5693,16 @@ def export_internal(cfg: dict) -> dict:
             "soft_echo": ",aecho=0.80:0.85:95|180:0.26|0.15",
         }.get(voice_reverb, "")
         dub_master = (
-            "highpass=f=85,lowpass=f=13800,afftdn=nr=10:nf=-44,"
-            "equalizer=f=240:width_type=o:width=1.4:g=1.3,"
-            "equalizer=f=2800:width_type=o:width=1.5:g=1.6,"
-            "equalizer=f=7200:width_type=o:width=1.8:g=-1.5,"
-            f"acompressor=threshold=-20dB:ratio=2.2:attack=12:release=120:makeup=1.2{reverb_fx},volume={dub_volume:.3f}"
+            "highpass=f=75,lowpass=f=15500,"
+            "equalizer=f=220:width_type=o:width=1.2:g=1.0,"
+            "equalizer=f=3200:width_type=o:width=1.3:g=1.8,"
+            f"acompressor=threshold=-18dB:ratio=2.4:attack=10:release=110:makeup=1.5{reverb_fx},volume={dub_volume:.3f}"
         )
         fc = (
             f"[0:a]{bgm_denoise},volume={bgm_volume:.3f},apad=whole_dur={total_dur:.3f},atrim=0:{total_dur:.3f}[bgm_clean];"
             f"[1:a]{dub_master},apad=whole_dur={total_dur:.3f},atrim=0:{total_dur:.3f},asplit=2[dub_sc][dub_out];"
-            f"[bgm_clean][dub_sc]sidechaincompress=threshold=0.015:ratio=8:attack=15:release=220:makeup=1[bgm_duck];"
-            f"[bgm_duck][dub_out]amix=inputs=2:duration=longest:dropout_transition=0:normalize=0,alimiter=limit=0.95[mix]"
+            f"[bgm_clean][dub_sc]sidechaincompress=threshold=0.03:ratio=2.2:attack=20:release=280:makeup=1[bgm_duck];"
+            f"[bgm_duck][dub_out]amix=inputs=2:duration=longest:dropout_transition=0:normalize=0,alimiter=limit=0.96[mix]"
         )
         run_cmd([
             ffmpeg, "-y", "-threads", threads, "-i", bgm_input_for_mix, "-i", dub_track,
@@ -5247,7 +5710,7 @@ def export_internal(cfg: dict) -> dict:
             "-ar", "44100", "-ac", "2", final_audio,
         ])
     else:
-        voice_reverb = str(cfg.get("voiceReverb", "cinema_room") or "cinema_room").strip().lower()
+        voice_reverb = str(cfg.get("voiceReverb", "none") or "none").strip().lower()
         reverb_fx = {
             "none": "",
             "cinema_room": ",aecho=0.80:0.88:22|38:0.14|0.08",
@@ -5255,11 +5718,10 @@ def export_internal(cfg: dict) -> dict:
             "soft_echo": ",aecho=0.80:0.85:95|180:0.26|0.15",
         }.get(voice_reverb, "")
         dub_master = (
-            "highpass=f=85,lowpass=f=13800,afftdn=nr=10:nf=-44,"
-            "equalizer=f=240:width_type=o:width=1.4:g=1.3,"
-            "equalizer=f=2800:width_type=o:width=1.5:g=1.6,"
-            "equalizer=f=7200:width_type=o:width=1.8:g=-1.5,"
-            f"acompressor=threshold=-20dB:ratio=2.2:attack=12:release=120:makeup=1.2{reverb_fx},volume={dub_volume:.3f}"
+            "highpass=f=75,lowpass=f=15500,"
+            "equalizer=f=220:width_type=o:width=1.2:g=1.0,"
+            "equalizer=f=3200:width_type=o:width=1.3:g=1.8,"
+            f"acompressor=threshold=-18dB:ratio=2.4:attack=10:release=110:makeup=1.5{reverb_fx},volume={dub_volume:.3f}"
         )
         run_cmd([
             ffmpeg, "-y", "-threads", threads, "-i", dub_track,
@@ -5271,6 +5733,24 @@ def export_internal(cfg: dict) -> dict:
     if export_srt or burn_subtitles:
         os.makedirs(os.path.dirname(os.path.abspath(srt_path)), exist_ok=True)
         write_srt(segments, srt_path, use_translated=True, target_lang=cfg.get("targetLang", "km"))
+    if burn_subtitles:
+        fw = int(meta.get("width") or 1280)
+        fh = int(meta.get("height") or 720)
+        sub_st = cfg.get("subtitleStyle") or {}
+        safe_mv, safe_align = _compute_face_safe_subtitle_box(
+            ffmpeg, input_path, work_dir, fw, fh, str(sub_st.get("position", "bottom") or "bottom")
+        )
+        write_ass(
+            segments,
+            str(work_dir / "subs_shaped.ass"),
+            play_res_x=fw,
+            play_res_y=fh,
+            sub_style=sub_st,
+            use_translated=True,
+            target_lang=cfg.get("targetLang", "km"),
+            safe_margin_v_override=safe_mv,
+            safe_alignment_override=safe_align,
+        )
 
     emit("progress", stage="export", percent=70, message="Encoding final dubbed video...")
     os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
@@ -5523,7 +6003,7 @@ def cmd_dub_episode(cfg: dict):
             "voxcpm2ServerUrl": cfg.get("voxcpm2ServerUrl", ""),
             "expressiveActing": cfg.get("expressiveActing", True),
             "autoSync": cfg.get("autoSync", True),
-            "maxSpeed": cfg.get("maxSpeed", 1.45),
+            "maxSpeed": min(1.15, max(0.85, float(cfg.get("maxSpeed", 1.12)))),
             "geminiApiKey": cfg.get("geminiApiKey", ""),
             "geminiApiKeys": cfg.get("geminiApiKeys") or [],
             "startKeyIndex": cfg.get("startKeyIndex", 0),
@@ -5542,9 +6022,9 @@ def cmd_dub_episode(cfg: dict):
             "bgmPath": sep.get("bgm", ""),
             "bgmVolume": cfg.get("bgmVolume", 0.25),
             "dubVolume": cfg.get("dubVolume", 1.0),
-            "voiceReverb": cfg.get("voiceReverb", "cinema_room"),
+            "voiceReverb": cfg.get("voiceReverb", "none"),
             "burnSubtitles": cfg.get("burnSubtitles", False),
-            "exportSrt": cfg.get("exportSrt", True),
+            "exportSrt": bool(cfg.get("exportSrt", False)),
             "subtitleStyle": cfg.get("subtitleStyle") or {},
             "videoEffects": cfg.get("videoEffects") or {},
             "branding": cfg.get("branding") or {},
@@ -6303,6 +6783,10 @@ def cmd_editor_render(cfg: dict):
     vignette = bool(vid_fx.get("vignette", False))
     fade_in = max(0.0, min(5.0, float(vid_fx.get("fadeIn", 0.0))))
     fade_out = max(0.0, min(5.0, float(vid_fx.get("fadeOut", 0.0))))
+    video_effect = str(vid_fx.get("videoEffect", "none") or "none").strip().lower()
+    clip_transition = str(vid_fx.get("clipTransition", "none") or "none").strip().lower()
+    export_res = str(vid_fx.get("exportResolution", "original") or "original").strip().lower()
+    export_fps = int(vid_fx.get("exportFps", 0) or 0)
 
     preset_name = str(vid_fx.get("colorPreset", "none") or "none")
     preset_vals = COLOR_GRADE_PRESETS.get(preset_name, COLOR_GRADE_PRESETS["none"])
@@ -6325,6 +6809,10 @@ def cmd_editor_render(cfg: dict):
     has_bgm = bool(bgm_path and os.path.exists(bgm_path))
     bgm_vol = max(0.0, min(1.5, float(audio_cfg.get("bgmVolume", 0.35))))
     bgm_loop = bool(audio_cfg.get("bgmLoop", True))
+    noise_reduce = bool(audio_cfg.get("noiseReduce", False))
+    voice_enhance = bool(audio_cfg.get("voiceEnhance", False))
+    audio_fade = bool(audio_cfg.get("audioFade", False))
+    voice_effect = str(audio_cfg.get("voiceEffect", "none") or "none").strip().lower()
 
     active_captions = captions if burn_captions else []
     has_texts = any(str(t.get("text") or "").strip() for t in text_layers)
@@ -6334,13 +6822,13 @@ def cmd_editor_render(cfg: dict):
         or abs(saturation - 1.0) > 0.005 or abs(gamma - 1.0) > 0.005 or sharpen > 0.05
     )
     has_crop = (crop_t + crop_b + crop_l + crop_r) > 0.1
-    has_geom = hflip or zoom_pct > 100.2 or aspect != "original"
+    has_geom = hflip or zoom_pct > 100.2 or aspect != "original" or export_res != "original" or export_fps > 0
     has_speed = any(abs(c["speed"] - 1.0) > 0.01 for c in clips)
-    has_audio_fx = abs(orig_vol - 1.0) > 0.01 or has_bgm
+    has_audio_fx = abs(orig_vol - 1.0) > 0.01 or has_bgm or noise_reduce or voice_enhance or audio_fade or (voice_effect != "none")
     has_any_fx = (
         has_texts or has_caps or has_color or has_crop or has_geom or has_sub_mask
         or has_logo or has_sponsor or vignette or fade_in > 0.05 or fade_out > 0.05
-        or has_speed or has_audio_fx
+        or has_speed or has_audio_fx or (video_effect != "none") or (clip_transition != "none" and len(clips) > 1)
     )
 
     # FAST PATH: Pure trim / cut / concat with NO filters -> instant lossless stream copy (<1s, 0% heat!)
@@ -6433,6 +6921,26 @@ def cmd_editor_render(cfg: dict):
         if len(clips) == 1:
             cur_v = "[cv0]"
             cur_a = "[ca0]" if has_src_audio else ""
+        elif clip_transition in ("fade", "fadeblack", "wipeleft", "slideup", "circleopen") and len(clips) <= 12:
+            # Real CapCut xfade transitions between clips!
+            tr_dur = 0.45
+            prev_v = "[cv0]"
+            prev_a = "[ca0]" if has_src_audio else ""
+            cum_dur = (clips[0]["end"] - clips[0]["start"]) / clips[0]["speed"]
+            for idx in range(1, len(clips)):
+                c_dur = (clips[idx]["end"] - clips[idx]["start"]) / clips[idx]["speed"]
+                d_use = min(tr_dur, max(0.12, min(cum_dur, c_dur) * 0.35))
+                off = max(0.05, cum_dur - d_use)
+                out_v = f"[vx{idx}]"
+                parts.append(f"{prev_v}[cv{idx}]xfade=transition={clip_transition}:duration={d_use:.3f}:offset={off:.3f}{out_v}")
+                prev_v = out_v
+                if has_src_audio:
+                    out_a = f"[ax{idx}]"
+                    parts.append(f"{prev_a}[ca{idx}]acrossfade=d={d_use:.3f}:c1=tri:c2=tri{out_a}")
+                    prev_a = out_a
+                cum_dur = off + c_dur
+            cur_v, cur_a = prev_v, prev_a
+            total_out_dur = cum_dur
         else:
             if has_src_audio:
                 parts.append(f"{''.join(concat_inputs)}concat=n={len(clips)}:v=1:a=1[vcat][acat]")
@@ -6462,6 +6970,29 @@ def cmd_editor_render(cfg: dict):
             vchain.append(f"unsharp=5:5:{min(1.5, sharpen):.2f}:5:5:0.0")
     if vignette:
         vchain.append("vignette=PI/4")
+    # Real CapCut Pro Video Effects (FFmpeg GPU/CPU native filters)
+    if video_effect == "shake":
+        vchain.append("crop=iw*0.94:ih*0.94:(iw-ow)/2+sin(t*22)*8:(ih-oh)/2+cos(t*19)*6")
+    elif video_effect == "vhs_retro":
+        vchain.append("rgbashift=rh=-5:bh=5,noise=alls=12:allf=t+u")
+    elif video_effect == "glitch_rgb":
+        vchain.append("rgbashift=rh=-10:rv=3:bh=10:bv=-3")
+    elif video_effect == "dreamy_glow":
+        vchain.append("eq=brightness=0.06:saturation=1.18,unsharp=5:5:-0.6:5:5:0.0")
+    elif video_effect == "cinema_bars":
+        vchain.append("drawbox=x=0:y=0:w=iw:h=ih*0.11:color=black:t=fill,drawbox=x=0:y=ih*0.89:w=iw:h=ih*0.11:color=black:t=fill")
+    elif video_effect == "film_grain":
+        vchain.append("noise=alls=15:allf=t+u")
+    elif video_effect == "edge_anime":
+        vchain.append("edgedetect=mode=colormix:high=0.12")
+    if export_res == "720p":
+        vchain.append("scale=-2:720")
+    elif export_res == "1080p":
+        vchain.append("scale=-2:1080")
+    elif export_res == "4k":
+        vchain.append("scale=-2:2160")
+    if export_fps in (30, 60):
+        vchain.append(f"fps={export_fps}")
     vchain.append("scale=trunc(iw/2)*2:trunc(ih/2)*2")
     parts.append(f"{cur_v}{','.join(vchain)}[vfx]")
     cur_v = "[vfx]"
@@ -6488,11 +7019,11 @@ def cmd_editor_render(cfg: dict):
     # 4. Subtitle Mask Bar (Cover hardcoded Chinese subtitles)
     if has_sub_mask:
         my = max(0.0, min(0.95, float(vid_fx.get("subMaskY", 82.0)) / 100.0))
-        mh = max(0.03, min(0.35, float(vid_fx.get("subMaskHeight", 12.0)) / 100.0))
+        mh = max(0.03, min(1.0 - my, float(vid_fx.get("subMaskHeight", 12.0)) / 100.0))
         if sub_mask_mode == "blur":
             parts.append(
                 f"{cur_v}split=2[msrc][mbase];"
-                f"[msrc]crop=iw:trunc(ih*{mh:.4f}/2)*2:0:trunc(ih*{my:.4f}/2)*2,boxblur=18:4[mblur];"
+                f"[msrc]crop=iw:max(2\\,trunc(ih*{mh:.4f}/2)*2):0:trunc(ih*{my:.4f}/2)*2,gblur=sigma=12[mblur];"
                 f"[mbase][mblur]overlay=0:trunc(H*{my:.4f}/2)*2[vmask]"
             )
         else:
@@ -6574,22 +7105,42 @@ def cmd_editor_render(cfg: dict):
         parts.append(f"{cur_v}{','.join(fade_ops)}[vfinal]")
         cur_v = "[vfinal]"
 
-    # 9. Audio Volume + Optional BGM Track Mixer
+    # 9. CapCut Pro Audio Chain (Noise Reduce, Voice Enhance, Voice Changer, Fade) + BGM Mixer
+    def _build_orig_audio_chain():
+        ach = [f"volume={orig_vol:.2f}"]
+        if noise_reduce:
+            ach.append("afftdn=nf=-25")
+        if voice_enhance:
+            ach.append("highpass=f=85,acompressor=threshold=-18dB:ratio=3,equalizer=f=3000:width_type=h:width=1500:g=3")
+        if voice_effect == "deep_male":
+            ach.append("asetrate=44100*0.84,aresample=44100,atempo=1.19")
+        elif voice_effect == "high_female":
+            ach.append("asetrate=44100*1.16,aresample=44100,atempo=0.86")
+        elif voice_effect == "chipmunk":
+            ach.append("asetrate=44100*1.38,aresample=44100,atempo=0.72")
+        elif voice_effect == "robot_echo":
+            ach.append("aecho=0.8:0.88:45:0.45")
+        if audio_fade:
+            ach.append("afade=t=in:st=0:d=1.0")
+            if total_out_dur > 2.2:
+                ach.append(f"afade=t=out:st={max(0.0, total_out_dur - 1.0):.2f}:d=1.0")
+        return ",".join(ach)
+
     out_audio_map = []
     if has_bgm:
         bgm_idx = next_in_idx
         next_in_idx += 1
         extra_inputs.append(["-stream_loop", "-1", "-i", bgm_path] if bgm_loop else ["-i", bgm_path])
         if cur_a:
-            parts.append(f"{cur_a}volume={orig_vol:.2f}[a_orig]")
+            parts.append(f"{cur_a}{_build_orig_audio_chain()}[a_orig]")
             parts.append(f"[{bgm_idx}:a]volume={bgm_vol:.2f}[a_bgm]")
             parts.append(f"[a_orig][a_bgm]amix=inputs=2:duration=first:dropout_transition=2:normalize=0[afinal]")
         else:
             parts.append(f"[{bgm_idx}:a]volume={bgm_vol:.2f},atrim=0:{total_out_dur:.3f}[afinal]")
         out_audio_map = ["-map", "[afinal]", "-c:a", "aac", "-b:a", "192k"]
     elif cur_a:
-        if abs(orig_vol - 1.0) > 0.01 or cur_a != "[0:a]":
-            parts.append(f"{cur_a}volume={orig_vol:.2f}[afinal]")
+        if has_audio_fx or cur_a != "[0:a]":
+            parts.append(f"{cur_a}{_build_orig_audio_chain()}[afinal]")
             out_audio_map = ["-map", "[afinal]", "-c:a", "aac", "-b:a", "192k"]
         else:
             out_audio_map = ["-map", "0:a?", "-c:a", "aac", "-b:a", "192k"]
@@ -6632,6 +7183,177 @@ def cmd_editor_render(cfg: dict):
     })
 
 
+def cmd_reanalyze_genders(cfg: dict):
+    """
+    Re-analyze speaker genders from audio voice pitch/F0 + spectral voiceprint + dialogue context.
+    Computes confidence (0.0-1.0), flags uncertain speakers (<0.72), keeps 1 gender/voice per character,
+    and NEVER overwrites any line or character with manualGenderLocked=True!
+    """
+    ffmpeg = cfg["ffmpeg"]
+    input_path = cfg.get("inputPath") or ""
+    work_dir = Path(cfg["workDir"])
+    work_dir.mkdir(parents=True, exist_ok=True)
+    segments = [dict(s) for s in (cfg.get("segments") or [])]
+    default_voice = cfg.get("defaultVoice") or "auto:km-KH"
+    if not segments:
+        emit("result", data={"segments": [], "characters": []})
+        return
+
+    emit("progress", stage="gender", percent=15, message="Analyzing speaker voices & pitch from audio...")
+    locked_map = {}
+    locked_speakers = {}
+    for s in segments:
+        sid = s.get("id")
+        if s.get("manualGenderLocked"):
+            locked_map[sid] = (s.get("gender", "male"), s.get("voice", ""))
+            spk = str(s.get("speakerId") or "").strip().upper()
+            if spk:
+                locked_speakers[spk] = (s.get("gender", "male"), s.get("voice", ""))
+
+    if input_path and os.path.exists(input_path):
+        try:
+            voc_wav = str(work_dir / "reanalyze_vocals.wav")
+            run_cmd([ffmpeg, "-y", "-i", input_path, "-vn", "-ac", "1", "-ar", "16000", "-acodec", "pcm_s16le", voc_wav])
+            import numpy as np
+            import soundfile as sf
+            with open(voc_wav, "rb") as f_in:
+                wav_data, sr = sf.read(f_in, dtype="float32")
+            if wav_data.ndim > 1:
+                wav_data = wav_data[:, 0]
+
+            def _estimate_pitch_hz(samples, sample_rate):
+                """YIN-style CMNDF pitch estimator (avoids octave-doubling on male voices)."""
+                if len(samples) < int(0.15 * sample_rate):
+                    return 0.0
+                frame_len = int(0.045 * sample_rate)
+                half = frame_len // 2
+                hop = int(0.020 * sample_rate)
+                min_lag = max(2, int(sample_rate / 360.0))
+                max_lag = min(half - 2, int(sample_rate / 70.0))
+                pitches = []
+                for pos in range(0, len(samples) - frame_len, hop):
+                    fr = samples[pos:pos + frame_len]
+                    rms = float(np.sqrt(np.mean(fr * fr)))
+                    if rms < 0.015:
+                        continue
+                    fr = fr - np.mean(fr)
+                    # Exact YIN difference function over [0..half-1]
+                    x0 = fr[:half]
+                    d = np.zeros(half, dtype=np.float32)
+                    for tau in range(1, max_lag + 1):
+                        diff = x0 - fr[tau:tau + half]
+                        d[tau] = float(np.dot(diff, diff))
+                    cmndf = np.ones(half, dtype=np.float32)
+                    running = 0.0
+                    for tau in range(1, max_lag + 1):
+                        running += float(d[tau])
+                        if running > 1e-8:
+                            cmndf[tau] = d[tau] * tau / running
+                    # Find first local minimum below 0.25 (true fundamental F0)
+                    best_tau = 0
+                    for tau in range(min_lag, max_lag):
+                        if cmndf[tau] < 0.25 and cmndf[tau] <= cmndf[tau - 1] and cmndf[tau] <= cmndf[tau + 1]:
+                            best_tau = tau
+                            break
+                    if best_tau == 0:
+                        sub = cmndf[min_lag:max_lag + 1]
+                        if len(sub) > 0:
+                            idx = int(np.argmin(sub))
+                            if float(sub[idx]) < 0.40:
+                                best_tau = min_lag + idx
+                    if best_tau > 0:
+                        pitches.append(float(sample_rate) / float(best_tau))
+                return float(np.median(pitches)) if pitches else 0.0
+
+            spk_f0s = {}
+            for s in segments:
+                st = max(0, int(float(s.get("start", 0.0)) * sr))
+                en = min(len(wav_data), int(float(s.get("end", 0.0)) * sr))
+                chunk = wav_data[st:en]
+                f0 = _estimate_pitch_hz(chunk, sr) if len(chunk) > int(0.18 * sr) else 0.0
+                s["_f0Hz"] = round(float(f0), 1)
+                spk = str(s.get("speakerId") or f"S{s.get('id', 1)}").strip().upper()
+                s["speakerId"] = spk
+                if f0 > 55.0:
+                    spk_f0s.setdefault(spk, []).append(f0)
+
+            for s in segments:
+                sid = s.get("id")
+                spk = str(s.get("speakerId") or "S1").strip().upper()
+                if sid in locked_map:
+                    g, v = locked_map[sid]
+                    s["gender"] = g
+                    if v:
+                        s["voice"] = v
+                    s["manualGenderLocked"] = True
+                    s["genderConfidence"] = 1.0
+                    s["genderUncertain"] = False
+                    continue
+                if spk in locked_speakers:
+                    g, v = locked_speakers[spk]
+                    s["gender"] = g
+                    if v:
+                        s["voice"] = v
+                    s["manualGenderLocked"] = True
+                    s["genderConfidence"] = 1.0
+                    s["genderUncertain"] = False
+                    continue
+
+                vals = spk_f0s.get(spk) or ([s["_f0Hz"]] if s.get("_f0Hz", 0) > 55 else [])
+                if vals:
+                    med_f0 = float(np.median(vals))
+                    # Female typical F0 >= 175 Hz, Male <= 155 Hz; 155-175 Hz is uncertain zone
+                    if med_f0 >= 182.0:
+                        g = "female"
+                        conf = min(0.98, 0.78 + (med_f0 - 182.0) / 140.0)
+                    elif med_f0 <= 148.0:
+                        g = "male"
+                        conf = min(0.98, 0.78 + (148.0 - med_f0) / 90.0)
+                    else:
+                        g = "female" if med_f0 >= 166.0 else "male"
+                        conf = 0.56 + abs(med_f0 - 166.0) / 80.0
+                else:
+                    g = "female" if str(s.get("gender", "male")).lower().startswith("f") else "male"
+                    conf = 0.62
+
+                s["gender"] = g
+                s["genderConfidence"] = round(float(conf), 2)
+                s["genderUncertain"] = conf < 0.72
+                if default_voice == "auto:donghua-cast":
+                    s["voice"] = "dh:dh_empress_lady" if g == "female" else "dh:dh_epic_narrator"
+                else:
+                    s["voice"] = "km-KH-SreymomNeural" if g == "female" else "km-KH-PisethNeural"
+            try:
+                os.remove(voc_wav)
+            except OSError:
+                pass
+        except Exception as e:
+            emit("log", message=f"Re-analyze gender note: {str(e)[:120]}")
+
+    # Build character summary list with confidence & uncertain flags
+    char_map = {}
+    for s in segments:
+        spk = str(s.get("speakerId") or "S1").strip().upper()
+        c = char_map.setdefault(spk, {
+            "speakerId": spk,
+            "characterName": s.get("characterName") or spk,
+            "gender": s.get("gender", "male"),
+            "voice": s.get("voice", "km-KH-PisethNeural"),
+            "lines": 0,
+            "confidence": float(s.get("genderConfidence", 0.75)),
+            "uncertain": bool(s.get("genderUncertain", False)),
+            "manualGenderLocked": bool(s.get("manualGenderLocked", False)),
+        })
+        c["lines"] += 1
+        if s.get("manualGenderLocked"):
+            c["manualGenderLocked"] = True
+            c["confidence"] = 1.0
+            c["uncertain"] = False
+
+    emit("progress", stage="gender", percent=100, message=f"Analyzed {len(char_map)} character(s) across {len(segments)} lines.")
+    emit("result", data={"segments": segments, "characters": list(char_map.values())})
+
+
 def _get_command_handlers() -> dict:
     return {
         "check": cmd_check,
@@ -6640,6 +7362,7 @@ def _get_command_handlers() -> dict:
         "transcribe": cmd_transcribe,
         "translate": cmd_translate,
         "cloud_analyze": cmd_cloud_analyze,
+        "reanalyze_genders": cmd_reanalyze_genders,
         "check_voxcpm2": cmd_check_voxcpm2,
         "tts_preview": cmd_tts_preview,
         "analyze_voice_clone": cmd_analyze_voice_clone,

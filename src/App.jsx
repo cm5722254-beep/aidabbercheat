@@ -39,16 +39,38 @@ import {
   Zap,
   User,
   UserRound,
+  Users,
+  AlertTriangle,
+  Lock,
   ScanFace,
   VolumeX,
   BookOpen,
   ShieldCheck,
   Radio,
+  Snowflake,
+  Gift,
+  Palette,
+  Copy,
+  Check,
 } from 'lucide-react';
+import { getThemeStyle } from './data/themes';
+import {
+  ThemeWallpaperBackdrop,
+  ThemeCanvasOverlay,
+  ThemeTopGarland,
+  ThemeUnderHeaderDecor,
+  ThemeSidebarCard,
+  ThemeLaunchSplash,
+  ThemePickerModal,
+} from './components/ThemeEffects';
+import EclipseThemeToggle from './components/EclipseThemeToggle';
+import CelestialCloudLayer from './components/CelestialCloudLayer';
+import { Cinematic3DLaunchShowcase } from './components/Cinematic3DShowcase';
 import { configureSfx, playSfx } from './lib/sfx';
 import {
   TARGET_LANGUAGES,
   VOICE_CATALOG,
+  VOICE_MODE_OPTIONS,
   formatTime,
   formatBytes,
   parseSrt,
@@ -93,17 +115,22 @@ import appLogo from './assets/app-logo.png';
 
 const DEFAULT_SETTINGS = {
   theme: 'dark',
+  themeStyle: 'christmas',
+  themeAnimationMode: 'auto',
+  themeBgOpacity: 0.42,
+  themeCustomBg: '',
   uiLang: 'en',
+  christmasSnow: true,
   uiSoundEnabled: true,
   uiSoundTheme: 'crystal',
   uiSoundVolume: 0.45,
-  voiceReverb: 'cinema_room',
+  voiceReverb: 'none',
   updateRepo: 'https://cheathomehomework8.duckdns.org/aidubber-updates',
   voxcpm2ServerUrl: 'https://cheathomehomework8.duckdns.org/aidubber-api',
   targetLang: 'km',
   defaultVoice: 'auto:voxcpm2-cast',
   executionMode: 'cloud_turbo',
-  useGpuEncoder: true,
+  useGpuEncoder: false,
   visionFaceOcr: true,
   whisperModel: 'base',
   separateMode: 'spleeter',
@@ -117,7 +144,7 @@ const DEFAULT_SETTINGS = {
   ollamaUrl: 'http://localhost:11434',
   ollamaModel: 'llama3.1',
   autoSync: true,
-  maxSpeed: 1.45,
+  maxSpeed: 1.12,
   subtitleStyle: DEFAULT_SUBTITLE_STYLE,
   videoEffects: DEFAULT_VIDEO_EFFECTS,
   branding: DEFAULT_BRANDING,
@@ -125,14 +152,14 @@ const DEFAULT_SETTINGS = {
   glossary: '',
 };
 
-const CLOUD_UI_VERSION = '1.2.6';
+const CLOUD_UI_VERSION = '1.5.1';
 const CLOUD_VERSION_URL = 'https://cheathomehomework8.duckdns.org/aidubber-app/version.json';
 const EC2_API_BASE = 'https://cheathomehomework8.duckdns.org/aidubber-api';
+const STUDIO_SESSION_KEY = 'aidubber_studio_session_v1';
 const DEFAULT_CHANGELOG = [
-  'មុខងារថ្មី AI សង្ខេបរឿងស្វ័យប្រវត្តិ (Viral Movie & Donghua Recap Studio)៖ វិភាគរឿង → សរសេរ Script អ្នកនិទានខ្មែរ → បញ្ចូលសំឡេង & Export MP4 សម្រាប់ Reels / YouTube / TikTok',
-  'មុខងារថ្មី Admin Control Panel លើ AWS EC2៖ មើលអ្នកប្រើ Online, បើក/បិទសិទ្ធិ VIP/Block, ផ្សាយសារជូនដំណឹងចូល App គ្រប់គ្នា និងប្តូរ Link VoxCPM2 GPU ពីចម្ងាយ',
-  'រួមបញ្ចូលគ្រប់មុខងារកំពូលទាំង ៥៖ Series Memory (ភាគ 1→1,000), លុបអក្សរចិន (Blur Hardsub), Anti-Copyright Shield, AI Recap និង Admin Control',
-  'Cloud API & Engine៖ Gemini 3.5 Flash Lite Multi-Key Pool + EC2 Cloud Edge TTS + VoxCPM2 GPU Proxy + Light/Dark Mode 60fps ដំណើរការពេញ 100%',
+  'Gemini Pool PRO — Orbital Core Router (v1.5.1 — ១០០% ដំណើរការពិតប្រាកដ)៖ បង្ហាញ Core Router វិលជុំវិញជាមួយខ្សែថាមពល SVG Animation ពិតៗ រាល់ពេលបញ្ជូន Request ទៅ Gemini API',
+  'គាំទ្ររបៀបបែងចែកកូតា ៣ បែបពិតៗ៖ Round robin (ប្តូរវេន), Least used (ប្រើ Key ណាទំនេរជាងគេ), Random + ប៊ូតុង Send a test និង Verify all ភ្ជាប់ HTTPS ពិតប្រាកដទៅ Official Gemini API',
+  'បង្ហាញស្ថានភាពពិតៗតាម Node នីមួយៗ (Ready / Working / Rate limited 429 / Invalid 403), ល្បឿនឆ្លើយតបពិតជាវិនាទី (Streaming Telemetry) និងចំនួន Request សរុបនៅខាងក្រោម',
 ];
 
 export default function App() {
@@ -155,10 +182,10 @@ export default function App() {
   const [segments, setSegments] = useState([]);
 
   // Mix & Export options
-  const [bgmVolume, setBgmVolume] = useState(0.35);
+  const [bgmVolume, setBgmVolume] = useState(0.85);
   const [dubVolume, setDubVolume] = useState(1.0);
   const [burnSubtitles, setBurnSubtitles] = useState(false);
-  const [exportSrt, setExportSrt] = useState(true);
+  const [exportSrt, setExportSrt] = useState(false);
 
   // Runtime state
   const [busyStage, setBusyStage] = useState('');
@@ -185,6 +212,11 @@ export default function App() {
   const [dragOver, setDragOver] = useState(false);
   const [showContact, setShowContact] = useState(false);
   const [showSeriesMemory, setShowSeriesMemory] = useState(false);
+  const [showThemePicker, setShowThemePicker] = useState(false);
+  const [showLaunchSplash, setShowLaunchSplash] = useState(true);
+  const [showSrtPanel, setShowSrtPanel] = useState(false);
+  const [srtTagMode, setSrtTagMode] = useState('archetype'); // 'archetype' | 'gender' | 'clean'
+  const [copiedSrt, setCopiedSrt] = useState(false);
   const [cloudBroadcast, setCloudBroadcast] = useState({ text: '', type: 'info', dismissed: false });
 
   // Supabase Auth & Cloud Sync state
@@ -220,9 +252,65 @@ export default function App() {
     const isLight = settings.theme === 'light';
     document.documentElement.classList.toggle('light', isLight);
     document.documentElement.classList.toggle('dark', !isLight);
-    document.documentElement.classList.toggle('dark', !isLight);
     window.studioAPI?.setWindowTheme?.(isLight ? 'light' : 'dark');
   }, [settings.theme]);
+
+  // Auto-restore Studio project session so clicking Update NEVER loses current video or translated lines!
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(STUDIO_SESSION_KEY);
+      if (!raw) return;
+      const saved = JSON.parse(raw);
+      if (saved?.videoMeta?.path) {
+        setVideoMeta(saved.videoMeta);
+        setVideoSrc(saved.videoSrc || '');
+        setWorkDir(saved.workDir || '');
+        setBgmPath(saved.bgmPath || '');
+        setDetectedSourceLang(saved.detectedSourceLang || 'auto');
+        if (Array.isArray(saved.segments)) setSegments(saved.segments);
+        if (saved.previewDubbedPath) setPreviewDubbedPath(saved.previewDubbedPath);
+        if (saved.exportedVideoPath) setExportedVideoPath(saved.exportedVideoPath);
+        if (typeof saved.bgmVolume === 'number') setBgmVolume(saved.bgmVolume);
+        if (typeof saved.dubVolume === 'number') setDubVolume(saved.dubVolume);
+      }
+    } catch {}
+  }, []);
+
+  useEffect(() => {
+    const t = setTimeout(() => {
+      try {
+        if (!videoMeta?.path && (!segments || !segments.length)) return;
+        localStorage.setItem(
+          STUDIO_SESSION_KEY,
+          JSON.stringify({
+            videoMeta,
+            videoSrc,
+            workDir,
+            bgmPath,
+            detectedSourceLang,
+            segments,
+            previewDubbedPath,
+            exportedVideoPath,
+            bgmVolume,
+            dubVolume,
+            savedAt: Date.now(),
+          })
+        );
+      } catch {}
+    }, 450);
+    return () => clearTimeout(t);
+  }, [videoMeta, videoSrc, workDir, bgmPath, detectedSourceLang, segments, previewDubbedPath, exportedVideoPath, bgmVolume, dubVolume]);
+
+  // Global Harmonic Studio SFX on EVERY button & control across all tabs
+  useEffect(() => {
+    const onGlobalClick = (e) => {
+      const target = e.target?.closest?.('button, input[type="checkbox"], select');
+      if (!target || target.disabled) return;
+      playSfx('click');
+    };
+    document.addEventListener('click', onGlobalClick, true);
+    return () => document.removeEventListener('click', onGlobalClick, true);
+  }, []);
 
   const toggleTheme = () => {
     const nextTheme = settings.theme === 'light' ? 'dark' : 'light';
@@ -758,6 +846,191 @@ export default function App() {
     }
   };
 
+  const resolveVoiceForGender = (gender, voiceOptOverride = null) => {
+    const opt = voiceOptOverride || settings.defaultVoice;
+    const isFemale = String(gender || '').toLowerCase().startsWith('f');
+    if (opt === 'auto:donghua-cast') {
+      return isFemale ? 'dh:dh_empress_lady' : 'dh:dh_epic_narrator';
+    }
+    if (opt === 'auto:km-KH') {
+      return isFemale ? 'km-KH-SreymomNeural' : 'km-KH-PisethNeural';
+    }
+    if (opt === 'km-KH-PisethNeural') return 'km-KH-PisethNeural';
+    if (opt === 'km-KH-SreymomNeural') return 'km-KH-SreymomNeural';
+    if (opt === 'auto:clone-original') return 'auto:clone-original';
+    if (opt === 'auto:km-KH-drama') {
+      return isFemale ? 'char:km_heroine_female' : 'char:km_hero_male';
+    }
+    if (opt === 'auto:en-US') {
+      return isFemale ? 'en-US-AriaNeural' : 'en-US-AndrewNeural';
+    }
+    if (opt === 'auto:voxcpm2-cast') {
+      const pool = (bundledVoices || []).filter((v) =>
+        isFemale ? String(v.gender || '').toLowerCase().startsWith('f') : !String(v.gender || '').toLowerCase().startsWith('f')
+      );
+      if (pool.length) return pool[0].id;
+    }
+    return isFemale ? 'km-KH-SreymomNeural' : 'km-KH-PisethNeural';
+  };
+
+  const enforceVoiceOptionIsolation = (segs, optionId) => {
+    if (!Array.isArray(segs) || !segs.length) return segs || [];
+    const opt = String(optionId || settings.defaultVoice || '');
+    if (opt === 'km-KH-PisethNeural' || opt === 'km-KH-SreymomNeural' || opt === 'auto:clone-original') {
+      return segs.map((s) => ({ ...s, voice: opt }));
+    }
+    if (opt === 'auto:km-KH') {
+      return segs.map((s) => {
+        const isFem = String(s.gender || '').toLowerCase().startsWith('f');
+        return { ...s, voice: isFem ? 'km-KH-SreymomNeural' : 'km-KH-PisethNeural' };
+      });
+    }
+    if (opt === 'auto:donghua-cast') {
+      return segs.map((s) => {
+        const isFem = String(s.gender || '').toLowerCase().startsWith('f');
+        return { ...s, voice: isFem ? 'dh:dh_empress_lady' : 'dh:dh_epic_narrator' };
+      });
+    }
+    if (opt === 'auto:en-US') {
+      return segs.map((s) => {
+        const isFem = String(s.gender || '').toLowerCase().startsWith('f');
+        return { ...s, voice: isFem ? 'en-US-AriaNeural' : 'en-US-AndrewNeural' };
+      });
+    }
+    if (opt === 'auto:km-KH-drama') {
+      return segs.map((s) => {
+        if (String(s.voice || '').startsWith('char:km_')) return s;
+        const isFem = String(s.gender || '').toLowerCase().startsWith('f');
+        return { ...s, voice: isFem ? 'char:km_heroine_female' : 'char:km_hero_male' };
+      });
+    }
+    if (opt === 'auto:voxcpm2-cast') {
+      const mPool = (bundledVoices || []).filter((v) => !String(v.gender || '').toLowerCase().startsWith('f'));
+      const fPool = (bundledVoices || []).filter((v) => String(v.gender || '').toLowerCase().startsWith('f'));
+      const spkMap = new Map();
+      let mIdx = 0;
+      let fIdx = 0;
+      return segs.map((s) => {
+        const spk = s.speakerId || `S${s.id}`;
+        const isFem = String(s.gender || '').toLowerCase().startsWith('f');
+        if (!spkMap.has(spk)) {
+          const pool = isFem ? fPool : mPool;
+          const picked = pool.length ? pool[(isFem ? fIdx++ : mIdx++) % pool.length].id : (isFem ? 'km-KH-SreymomNeural' : 'km-KH-PisethNeural');
+          spkMap.set(spk, picked);
+        }
+        return { ...s, voice: spkMap.get(spk) };
+      });
+    }
+    return segs;
+  };
+
+  const toggleCharacterGender = (speakerId) => {
+    if (!speakerId) return;
+    setSegments((prev) => {
+      const sample = prev.find((s) => (s.speakerId || 'S1') === speakerId);
+      const currentFemale = String(sample?.gender || '').toLowerCase().startsWith('f');
+      const nextGender = currentFemale ? 'male' : 'female';
+      const nextVoice = resolveVoiceForGender(nextGender);
+      return prev.map((s) =>
+        (s.speakerId || 'S1') === speakerId
+          ? {
+              ...s,
+              gender: nextGender,
+              voice: nextVoice,
+              genderConfidence: 1.0,
+              genderUncertain: false,
+              manualGenderLocked: true,
+            }
+          : s
+      );
+    });
+    playSfx('click');
+  };
+
+  const toggleLineGender = (segId) => {
+    setSegments((prev) =>
+      prev.map((s) => {
+        if (s.id !== segId) return s;
+        const nextGender = String(s.gender || '').toLowerCase().startsWith('f') ? 'male' : 'female';
+        return {
+          ...s,
+          gender: nextGender,
+          voice: resolveVoiceForGender(nextGender),
+          genderConfidence: 1.0,
+          genderUncertain: false,
+          manualGenderLocked: true,
+        };
+      })
+    );
+    playSfx('click');
+  };
+
+  const runReanalyzeGenders = async () => {
+    if (!window.studioAPI || !segments.length) return;
+    setErrorBanner('');
+    setBusyStage('transcribe');
+    setProgress({
+      percent: 15,
+      message: uiLang === 'km' ? 'កំពុងវិភាគបែងចែកតួអង្គប្រុស/ស្រី...' : 'Re-analyzing male/female speakers...',
+    });
+    try {
+      const res = await window.studioAPI.runEngine('reanalyze_genders', {
+        inputPath: videoMeta?.path || '',
+        workDir,
+        segments,
+        defaultVoice: settings.defaultVoice,
+      });
+      const updated = res?.segments || [];
+      if (updated.length) {
+        const manualMap = new Map(segments.filter((s) => s.manualGenderLocked).map((s) => [s.id, s]));
+        const merged = updated.map((u) => {
+          const locked = manualMap.get(u.id);
+          return locked
+            ? {
+                ...u,
+                gender: locked.gender,
+                voice: locked.voice,
+                genderConfidence: 1.0,
+                genderUncertain: false,
+                manualGenderLocked: true,
+              }
+            : u;
+        });
+        setSegments(merged);
+        const chars = res?.characters || [];
+        addLog(`Gender re-analysis complete: ${chars.length} character(s) detected`);
+        setProgress({
+          percent: 100,
+          message:
+            uiLang === 'km'
+              ? `បែងចែកតួអង្គរួចរាល់ (${chars.length} តួអង្គ)`
+              : `Re-analyzed ${chars.length} speaker(s) — manual edits preserved`,
+        });
+        playSfx('success');
+      }
+    } catch (err) {
+      setErrorBanner(`Gender re-analysis failed: ${err.message}`);
+    } finally {
+      setBusyStage('');
+    }
+  };
+
+  const enforceDonghuaTwoVoiceLock = (segs, defaultVoice) => {
+    if (defaultVoice !== 'auto:donghua-cast' || !Array.isArray(segs)) return segs || [];
+    return segs.map((s) => {
+      const g = String(s.gender || s.speakerGender || '').toLowerCase();
+      const v = String(s.voice || '');
+      const isFemale =
+        g.startsWith('f') ||
+        v.includes('empress') ||
+        v.includes('sweet') ||
+        v.includes('ma_f') ||
+        v.includes('princess') ||
+        v.includes('Sreymom');
+      return { ...s, voice: isFemale ? 'dh:dh_empress_lady' : 'dh:dh_epic_narrator' };
+    });
+  };
+
   const runCloudAnalyze = async () => {
     if (!videoMeta || !window.studioAPI) return null;
     setErrorBanner('');
@@ -776,9 +1049,10 @@ export default function App() {
         geminiModel: settings.geminiModel,
       });
       const lang = res.detectedLanguage || 'auto';
+      const lockedSegs = enforceVoiceOptionIsolation(res.segments || [], settings.defaultVoice);
       setDetectedSourceLang(lang);
-      setSegments(res.segments || []);
-      return { segments: res.segments || [], detectedLanguage: lang };
+      setSegments(lockedSegs);
+      return { segments: lockedSegs, detectedLanguage: lang };
     } catch (err) {
       addLog(`Cloud Turbo fallback note: ${err.message}`);
       return null;
@@ -1127,8 +1401,11 @@ export default function App() {
           percent: 0,
           message: String(data?.notes || ''),
         });
-        setShowUpdateModal(true);
-        playSfx('notify');
+        // NEVER auto-popup the update modal during background/silent checks so it NEVER interrupts active work!
+        if (!silent) {
+          setShowUpdateModal(true);
+          playSfx('notify');
+        }
         return true;
       }
       if (!silent) {
@@ -1165,10 +1442,7 @@ export default function App() {
       ? api.onUpdateEvent((evt) => {
           if (evt.status === 'available' || evt.status === 'downloading' || evt.status === 'downloaded') {
             setUpdateState((prev) => ({ ...prev, ...evt }));
-            if (evt.status === 'available' || evt.status === 'downloaded') {
-              setShowUpdateModal(true);
-              playSfx('notify');
-            }
+            // Keep update notification quiet on the Sidebar button — never interrupt active work with a popup!
           }
         })
       : null;
@@ -1223,12 +1497,20 @@ export default function App() {
   };
 
   const handleApplyHotUpdate = () => {
+    if (isBusy) {
+      setErrorBanner(
+        uiLang === 'km'
+          ? 'កំពុងមានការងារបកប្រែ/បញ្ចូលសំឡេងកំពុងដំណើរការ! សូមរង់ចាំឱ្យចប់សិន មុននឹងចុច Update។'
+          : 'A dubbing or export job is currently running. Please wait for it to finish before updating.'
+      );
+      return;
+    }
     playSfx('success');
     setUpdateState((prev) => ({
       ...prev,
       status: 'downloading',
       percent: 45,
-      message: uiLang === 'km' ? 'កំពុងទាញយកតែផ្នែកដែលបានផ្លាស់ប្តូរ...' : 'Applying changed modules...',
+      message: uiLang === 'km' ? 'កំពុងរក្សាទុកការងារ និងទាញយក Version ថ្មី...' : 'Saving session & applying update...',
     }));
     setTimeout(() => {
       setUpdateState((prev) => ({ ...prev, percent: 100 }));
@@ -1283,22 +1565,73 @@ export default function App() {
     },
   ];
 
+  const activeThemeStyle = settings.themeStyle || 'christmas';
+  const activeThemeObj = getThemeStyle(activeThemeStyle);
+
   return (
-    <div className="h-screen w-screen flex flex-col studio-shell-bg text-zinc-100 select-none overflow-hidden">
+    <div className={`xmas-theme theme-${activeThemeStyle} h-screen w-screen flex flex-col studio-shell-bg text-zinc-100 select-none overflow-hidden relative`}>
+      {/* Real Theme Illustrated Wallpaper Backdrop */}
+      <ThemeWallpaperBackdrop
+        themeStyle={activeThemeStyle}
+        customBgUrl={settings.themeCustomBg || ''}
+        bgOpacity={settings.themeBgOpacity ?? 0.42}
+        paused={!!busyStage || showLaunchSplash}
+      />
+      {/* Global 3-Layer Drifting Celestial Cloud Animation (Auto-Pauses on launch & during dubbing/export) */}
+      <CelestialCloudLayer
+        isDark={settings.theme !== 'light'}
+        enabled={settings.christmasSnow !== false}
+        paused={!!busyStage || showLaunchSplash}
+      />
+      {/* Interactive 3D Cinematic Feature Showcase Reel on Startup (or Replay) */}
+      {showLaunchSplash && (
+        <Cinematic3DLaunchShowcase
+          themeStyle={activeThemeStyle}
+          customBgUrl={settings.themeCustomBg || ''}
+          appLogo={appLogo}
+          uiLang={uiLang}
+          onEnterFeature={(tabId) => {
+            setShowLaunchSplash(false);
+            setActiveTab(tabId);
+          }}
+          onClose={() => setShowLaunchSplash(false)}
+        />
+      )}
+      {/* 24fps Ultra-Light Theme Ambient Effects (Auto-Pauses on launch & while Dubbing/Exporting) */}
+      <ThemeCanvasOverlay
+        themeStyle={activeThemeStyle}
+        animationMode={settings.themeAnimationMode || 'auto'}
+        enabled={settings.christmasSnow !== false}
+        paused={!!busyStage || showLaunchSplash}
+      />
+      {/* Dynamic Theme Top Garland Bar */}
+      <ThemeTopGarland themeStyle={activeThemeStyle} />
       {/* Unified Frameless Global Header with Live Status Pills */}
-      <header className="h-11 border-b border-zinc-800/80 bg-[#09090b]/95 backdrop-blur-md flex items-center justify-between px-4 app-drag shrink-0">
-        <div className="flex items-center gap-2.5 app-no-drag">
-          <img src={appLogo} alt="AI Dubber Studio" className="w-6 h-6 rounded-lg object-cover ring-1 ring-indigo-500/40 shadow-sm" />
+      <header className="h-11 border-b border-zinc-800/80 bg-[#09090b]/95 flex items-center justify-between px-4 app-drag shrink-0 relative z-10">
+        <div className="flex items-center gap-2 app-no-drag">
+          <img src={appLogo} alt="AI Dubber Studio" className="w-6 h-6 rounded-lg object-cover ring-1 ring-amber-400/50 shadow-sm" />
           <span className="text-xs font-bold tracking-tight text-zinc-100">{t('appTitle')}</span>
+          <button
+            type="button"
+            onClick={() => {
+              setShowThemePicker(true);
+              playSfx('click');
+            }}
+            title={uiLang === 'km' ? 'ចុចដើម្បីប្តូរ Theme Style (ណូអែល, ចូលឆ្នាំខ្មែរ, អុំទូក, ដុងហ័រ...)' : 'Click to switch Theme Style'}
+            className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-200 border border-indigo-500/35 cursor-pointer transition-colors"
+          >
+            <Palette className="w-2.5 h-2.5 text-indigo-300" />
+            <span>{activeThemeObj.badge}</span>
+          </button>
           <button
             onClick={() => {
               setShowUpdateModal(true);
               handleCheckUpdate(settings.updateRepo);
             }}
             title={uiLang === 'km' ? 'ចុចដើម្បីពិនិត្យមើល Version ថ្មី (Auto-Update)' : 'Click to check for updates'}
-            className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-300 border border-indigo-500/30 cursor-pointer transition-colors flex items-center gap-1"
+            className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-200 border border-indigo-500/30 cursor-pointer transition-colors flex items-center gap-1"
           >
-            <span>{t('openFree')} v{appVersion}</span>
+            <span>v{appVersion}</span>
             {updateState.status === 'checking' && <Loader2 className="w-2.5 h-2.5 animate-spin" />}
           </button>
           {updateState.status === 'available' && (
@@ -1366,6 +1699,15 @@ export default function App() {
           </button>
 
           <button
+            onClick={() => setShowThemePicker(true)}
+            title={uiLang === 'km' ? 'ជ្រើសរើស Theme Style & Effect' : 'Choose Theme Style & Effect'}
+            className="px-2 py-1 rounded-full border bg-indigo-500/15 hover:bg-indigo-500/25 border-indigo-500/35 text-indigo-200 text-[10px] font-semibold flex items-center gap-1 cursor-pointer"
+          >
+            <Palette className="w-3 h-3" />
+            <span>Theme</span>
+          </button>
+
+          <button
             onClick={() => {
               const next = settings.uiSoundEnabled === false;
               handleSaveSettings({ ...settings, uiSoundEnabled: next });
@@ -1416,31 +1758,38 @@ export default function App() {
               KH
             </button>
           </div>
-          <button
-            onClick={toggleTheme}
-            title={settings.theme === 'light' ? 'Switch to Dark Mode' : 'Switch to Light Mode'}
-            className="px-2.5 py-1 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-[11px] font-medium text-zinc-300 flex items-center gap-1.5 cursor-pointer"
-          >
-            {settings.theme === 'light' ? (
-              <>
-                <Moon className="w-3.5 h-3.5 text-indigo-500" />
-                {t('nightMode')}
-              </>
-            ) : (
-              <>
-                <Sun className="w-3.5 h-3.5 text-amber-400" />
-                {t('lightMode')}
-              </>
-            )}
-          </button>
+          <EclipseThemeToggle
+            isDark={settings.theme !== 'light'}
+            onToggle={() => {
+              toggleTheme();
+              playSfx('toggle');
+            }}
+            title={
+              settings.theme === 'light'
+                ? uiLang === 'km' ? 'ប្តូរទៅពេលយប់ (Dark Mode)' : 'Switch to Night Mode'
+                : uiLang === 'km' ? 'ប្តូរទៅពេលថ្ងៃ (Light Mode)' : 'Switch to Day Mode'
+            }
+          />
         </div>
       </header>
+      {/* Dynamic Under-Header Decor */}
+      <ThemeUnderHeaderDecor themeStyle={activeThemeStyle} />
 
       {/* Main Body: Grouped Sleek Sidebar + Workspace */}
-      <div className="flex-1 flex min-h-0 overflow-hidden">
+      <div className="flex-1 flex min-h-0 overflow-hidden relative z-10">
         {/* Left Navigation Sidebar */}
         <aside className="w-56 border-r border-zinc-800/80 bg-[#0c0c0f]/95 flex flex-col justify-between p-3 shrink-0 overflow-y-auto">
-          <nav className="space-y-4">
+          <div>
+            <ThemeSidebarCard
+              themeStyle={activeThemeStyle}
+              customBgUrl={settings.themeCustomBg || ''}
+              uiLang={uiLang}
+              onOpenPicker={() => {
+                setShowThemePicker(true);
+                playSfx('click');
+              }}
+            />
+            <nav className="space-y-4">
             {navGroups.map((group) => (
               <div key={group.label} className="space-y-1">
                 <div className="px-2.5 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
@@ -1453,8 +1802,10 @@ export default function App() {
                     <button
                       key={item.id}
                       onClick={() => {
-                        setActiveTab(item.id);
-                        playSfx('tab');
+                        if (activeTab !== item.id) {
+                          setActiveTab(item.id);
+                          playSfx('tab');
+                        }
                       }}
                       className={`studio-nav-item group w-full flex items-center justify-between px-2.5 py-2 rounded-xl text-xs font-medium cursor-pointer ${
                         active
@@ -1489,6 +1840,7 @@ export default function App() {
               </div>
             ))}
           </nav>
+          </div>
 
           {/* Compact Account, Online Update & Admin Footer */}
           <div className="space-y-2 pt-3 border-t border-zinc-800/70 mt-3">
@@ -1861,8 +2213,9 @@ export default function App() {
 
                   <div className="h-4 w-px bg-zinc-800" />
 
-                  <div className="flex items-center gap-1.5">
-                    <Languages className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
+                  <div className="flex items-center gap-1.5 bg-zinc-900/90 border border-zinc-800 rounded-xl px-2.5 py-1">
+                    <Languages className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                    <span className="text-[10px] font-semibold text-zinc-400 shrink-0">{uiLang === 'km' ? 'ភាសា' : 'Lang'}</span>
                     <select
                       value={settings.targetLang}
                       onChange={(e) => {
@@ -1873,7 +2226,7 @@ export default function App() {
                           defaultVoice: langObj?.defaultVoice || settings.defaultVoice,
                         });
                       }}
-                      className="bg-zinc-900/90 border border-zinc-800 rounded-xl px-2.5 py-1.5 text-xs text-zinc-200 focus:outline-none focus:border-indigo-500"
+                      className="bg-transparent text-xs font-medium text-zinc-100 focus:outline-none cursor-pointer"
                     >
                       {TARGET_LANGUAGES.map((l) => (
                         <option key={l.code} value={l.code}>
@@ -1883,41 +2236,41 @@ export default function App() {
                     </select>
                   </div>
 
-                  <div className="flex items-center gap-1.5 min-w-0">
-                    <Volume2 className="w-3.5 h-3.5 text-violet-400 shrink-0" />
+                  <div className="flex items-center gap-1.5 bg-zinc-900/90 border border-zinc-800 rounded-xl px-2.5 py-1 min-w-0">
+                    <Volume2 className="w-3.5 h-3.5 text-red-400 shrink-0" />
+                    <span className="text-[10px] font-semibold text-zinc-400 shrink-0">{uiLang === 'km' ? 'សំឡេង' : 'Voice'}</span>
                     <select
                       value={settings.defaultVoice}
-                      onChange={(e) => handleSaveSettings({ ...settings, defaultVoice: e.target.value })}
-                      className="bg-zinc-900/90 border border-zinc-800 rounded-xl px-2.5 py-1.5 text-xs text-zinc-200 focus:outline-none focus:border-indigo-500 max-w-80 truncate"
+                      onChange={(e) => {
+                        const nextOpt = e.target.value;
+                        handleSaveSettings({ ...settings, defaultVoice: nextOpt });
+                        setSegments((prev) => enforceVoiceOptionIsolation(prev, nextOpt));
+                      }}
+                      className="bg-transparent text-xs font-medium text-zinc-100 focus:outline-none max-w-60 truncate cursor-pointer"
                     >
-                      {(settings.clonedVoices || []).map((cv) => (
-                        <option key={cv.id} value={cv.id}>
-                          [Clone] {cv.name}
-                        </option>
-                      ))}
-                      {donghuaVoices.length > 0 && (
-                        <optgroup label={`Donghua / Anime Bank (${donghuaVoices.length})`}>
-                          {donghuaVoices.map((dv) => (
-                            <option key={dv.id} value={dv.id}>
-                              {dv.name} ({dv.gender === 'female' ? 'F' : 'M'})
-                            </option>
-                          ))}
-                        </optgroup>
-                      )}
-                      {bundledVoices.length > 0 && (
-                        <optgroup label={`Voice Clone Bank (${bundledVoices.length})`}>
-                          {bundledVoices.map((vp) => (
-                            <option key={vp.id} value={vp.id}>
-                              {vp.name} ({vp.gender === 'female' ? 'F' : 'M'})
-                            </option>
-                          ))}
-                        </optgroup>
-                      )}
-                      {VOICE_CATALOG.map((v) => (
+                      {VOICE_MODE_OPTIONS.map((v) => (
                         <option key={v.id} value={v.id}>
-                          {v.name} ({v.langLabel})
+                          {v.name}
                         </option>
                       ))}
+                      {(settings.clonedVoices || []).length > 0 && (
+                        <optgroup label="My Cloned Voices">
+                          {(settings.clonedVoices || []).map((cv) => (
+                            <option key={cv.id} value={cv.id}>
+                              [Clone] {cv.name}
+                            </option>
+                          ))}
+                        </optgroup>
+                      )}
+                      {!VOICE_MODE_OPTIONS.some((o) => o.id === settings.defaultVoice) &&
+                        !(settings.clonedVoices || []).some((cv) => cv.id === settings.defaultVoice) && (
+                          <option value={settings.defaultVoice}>
+                            {donghuaVoices.find((d) => d.id === settings.defaultVoice)?.name ||
+                              bundledVoices.find((b) => b.id === settings.defaultVoice)?.name ||
+                              VOICE_CATALOG.find((c) => c.id === settings.defaultVoice)?.name ||
+                              settings.defaultVoice}
+                          </option>
+                        )}
                     </select>
                   </div>
                 </div>
@@ -2162,19 +2515,43 @@ export default function App() {
                       </div>
                     </div>
 
+                    {/* Speaking Speed Slider (Hard-capped at 1.15x for natural calm Khmer speech) */}
+                    <div className="pt-0.5">
+                      <div className="flex justify-between text-[11px] text-zinc-400 mb-1">
+                        <span>{uiLang === 'km' ? 'ល្បឿននិយាយ (Max 1.15x):' : 'Speaking Speed (Max 1.15x):'}</span>
+                        <span className="text-amber-300 font-semibold font-mono">
+                          {Math.min(1.15, Math.max(0.85, Number(settings.maxSpeed || 1.12))).toFixed(2)}x
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min="0.85"
+                        max="1.15"
+                        step="0.01"
+                        value={Math.min(1.15, Math.max(0.85, Number(settings.maxSpeed || 1.12)))}
+                        onChange={(e) =>
+                          handleSaveSettings({
+                            ...settings,
+                            maxSpeed: Math.min(1.15, Math.max(0.85, parseFloat(e.target.value))),
+                          })
+                        }
+                        className="w-full"
+                      />
+                    </div>
+
                     <div className="flex items-center justify-between gap-2 pt-0.5">
                       <span className="text-[10px] font-semibold text-zinc-400 shrink-0">
                         {uiLang === 'km' ? 'Reverb & Echo សំឡេង:' : 'Voice Reverb / Echo:'}
                       </span>
                       <select
-                        value={settings.voiceReverb || 'cinema_room'}
+                        value={settings.voiceReverb || 'none'}
                         onChange={(e) => handleSaveSettings({ ...settings, voiceReverb: e.target.value })}
                         className="bg-zinc-950 border border-zinc-800 rounded-lg px-2 py-1 text-[10px] text-zinc-200 focus:outline-none focus:border-indigo-500"
                       >
+                        <option value="none">{uiLang === 'km' ? 'Off (សំឡេងស្អាតគ្មាន Reverb)' : 'Off (Dry Clean Studio)'}</option>
                         <option value="cinema_room">{uiLang === 'km' ? 'Cinema Room (ស្ទូឌីយោកុន ធម្មជាតិ)' : 'Cinema Room (Warm Studio)'}</option>
                         <option value="donghua_hall">{uiLang === 'km' ? 'Donghua Hall (រំញ័រវិមានបុរាណ)' : 'Donghua Hall (Epic Reverb)'}</option>
                         <option value="soft_echo">{uiLang === 'km' ? 'Soft Echo (អេកូស្រាលពិរោះ)' : 'Soft Echo (Dramatic)'}</option>
-                        <option value="none">{uiLang === 'km' ? 'Off (សំឡេងស្អាតគ្មាន Reverb)' : 'Off (Dry Clean Studio)'}</option>
                       </select>
                     </div>
 
@@ -2233,6 +2610,21 @@ export default function App() {
                     <div className="flex items-center gap-1.5 flex-wrap">
                       {segments.length > 0 && (
                         <button
+                          onClick={runReanalyzeGenders}
+                          disabled={!!busyStage}
+                          title={
+                            uiLang === 'km'
+                              ? 'វិភាគសំឡេងបែងចែកតួអង្គប្រុស/ស្រីឡើងវិញ (មិនលុបការកែដោយដៃទេ)'
+                              : 'Re-analyze male/female speakers (preserves manual edits)'
+                          }
+                          className="px-2.5 py-1 rounded-lg bg-violet-600/20 hover:bg-violet-600/35 disabled:opacity-40 border border-violet-500/40 text-[11px] font-semibold text-violet-200 flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Users className="w-3.5 h-3.5 text-amber-300" />
+                          បែងចែកតួអង្គប្រុស/ស្រី
+                        </button>
+                      )}
+                      {segments.length > 0 && (
+                        <button
                           onClick={() => setShowSyncTimeline((v) => !v)}
                           className={`px-2.5 py-1 rounded-lg text-[11px] font-medium cursor-pointer border ${
                             showSyncTimeline
@@ -2266,6 +2658,19 @@ export default function App() {
                       >
                         {t('studio.exportSrt')}
                       </button>
+                      {segments.length > 0 && (
+                        <button
+                          onClick={() => setShowSrtPanel((v) => !v)}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer border flex items-center gap-1 ${
+                            showSrtPanel
+                              ? 'bg-indigo-600/25 border-indigo-400/50 text-indigo-200'
+                              : 'bg-zinc-800 border-zinc-700 text-zinc-200 hover:bg-zinc-700'
+                          }`}
+                        >
+                          <FileText className="w-3 h-3" />
+                          {uiLang === 'km' ? 'មើល Script SRT & Copy' : 'SRT Script & Copy'}
+                        </button>
+                      )}
                       <button
                         onClick={addSegment}
                         className="px-2.5 py-1 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/35 text-[11px] font-medium text-indigo-200 flex items-center gap-1 cursor-pointer"
@@ -2274,6 +2679,83 @@ export default function App() {
                       </button>
                     </div>
                   </div>
+
+                  {/* Interactive SRT Script Preview Panel with 8-Archetype / Male-Female / Clean modes + Copy & Download .srt */}
+                  {showSrtPanel && segments.length > 0 && (() => {
+                    const srtText = serializeSrt(segments, true, srtTagMode);
+                    return (
+                      <div className="px-4 py-3 border-b border-zinc-800/80 bg-zinc-950/85 space-y-2 shrink-0">
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="text-[11px] font-bold text-zinc-200 mr-1">
+                              {uiLang === 'km' ? 'ទម្រង់ SRT:' : 'SRT Format:'}
+                            </span>
+                            {[
+                              { id: 'archetype', label: 'បកប្រែសម្លេងមនុស្សពិត (៨ តួអង្គ)' },
+                              { id: 'gender', label: 'បកប្រែប្រុស/ស្រី' },
+                              { id: 'clean', label: 'SRT ធម្មតា' },
+                            ].map((opt) => (
+                              <button
+                                key={opt.id}
+                                type="button"
+                                onClick={() => setSrtTagMode(opt.id)}
+                                className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer border ${
+                                  srtTagMode === opt.id
+                                    ? 'studio-btn-primary text-white border-transparent'
+                                    : 'bg-zinc-900 border-zinc-700 text-zinc-300 hover:bg-zinc-800'
+                                }`}
+                              >
+                                {opt.label}
+                              </button>
+                            ))}
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                try {
+                                  await navigator.clipboard.writeText(srtText);
+                                  setCopiedSrt(true);
+                                  playSfx('success');
+                                  setTimeout(() => setCopiedSrt(false), 1800);
+                                } catch {}
+                              }}
+                              className="px-3 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-[11px] font-semibold text-zinc-100 flex items-center gap-1.5 cursor-pointer"
+                            >
+                              {copiedSrt ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                              {copiedSrt ? 'Copied!' : 'Copy'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                const base = (videoMeta?.name || 'subtitles').replace(/\.[^.]+$/, '');
+                                const suffix = srtTagMode === 'archetype' ? '_characters' : srtTagMode === 'gender' ? '_gender' : '';
+                                if (window.studioAPI?.saveSrt) {
+                                  await window.studioAPI.saveSrt(srtText, `${base}${suffix}.srt`);
+                                } else {
+                                  const blob = new Blob(['\uFEFF' + srtText], { type: 'text/plain;charset=utf-8' });
+                                  const url = URL.createObjectURL(blob);
+                                  const a = document.createElement('a');
+                                  a.href = url;
+                                  a.download = `${base}${suffix}.srt`;
+                                  a.click();
+                                  URL.revokeObjectURL(url);
+                                }
+                                playSfx('success');
+                              }}
+                              className="px-3 py-1 rounded-lg studio-btn-emerald text-[11px] font-semibold text-white flex items-center gap-1.5 cursor-pointer"
+                            >
+                              <Download className="w-3.5 h-3.5" />
+                              {uiLang === 'km' ? 'ទាញយក .srt' : 'Download .srt'}
+                            </button>
+                          </div>
+                        </div>
+                        <pre className="max-h-44 overflow-y-auto rounded-xl border border-zinc-800 bg-black/50 p-3 text-[11px] font-mono text-zinc-200 whitespace-pre-wrap select-text leading-relaxed">
+                          {srtText}
+                        </pre>
+                      </div>
+                    );
+                  })()}
 
                   {/* Interactive Visual Lip-Sync Voice Timeline (drag blocks to fix overlaps & match lip-sync!) */}
                   {showSyncTimeline && segments.length > 0 && (
@@ -2288,6 +2770,83 @@ export default function App() {
                       uiLang={uiLang}
                     />
                   )}
+
+                  {/* Character Cast & Confidence Panel */}
+                  {segments.length > 0 && (() => {
+                    const castMap = new Map();
+                    segments.forEach((s) => {
+                      const spk = s.speakerId || 'S1';
+                      if (!castMap.has(spk)) {
+                        castMap.set(spk, {
+                          speakerId: spk,
+                          gender: s.gender || 'male',
+                          lineCount: 0,
+                          confSum: 0,
+                          uncertain: false,
+                          locked: false,
+                        });
+                      }
+                      const entry = castMap.get(spk);
+                      entry.lineCount += 1;
+                      const c = typeof s.genderConfidence === 'number' ? s.genderConfidence : 0.8;
+                      entry.confSum += c;
+                      if (s.genderUncertain || c < 0.72) entry.uncertain = true;
+                      if (s.manualGenderLocked) entry.locked = true;
+                    });
+                    const castList = Array.from(castMap.values()).map((c) => ({
+                      ...c,
+                      confidence: c.locked ? 1.0 : c.confSum / Math.max(1, c.lineCount),
+                    }));
+                    return (
+                      <div className="px-4 py-2 border-b border-zinc-800/70 bg-zinc-900/55 flex items-center gap-2 flex-wrap shrink-0">
+                        <span className="text-[11px] font-semibold text-zinc-400 flex items-center gap-1.5 shrink-0">
+                          <Users className="w-3.5 h-3.5 text-amber-400" />
+                          {uiLang === 'km' ? 'តួអង្គក្នុងវីដេអូ:' : 'Characters:'}
+                        </span>
+                        {castList.map((ch) => {
+                          const isFem = String(ch.gender).toLowerCase().startsWith('f');
+                          const confPct = Math.round(ch.confidence * 100);
+                          const isUncertain = ch.uncertain && !ch.locked;
+                          return (
+                            <div
+                              key={ch.speakerId}
+                              className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border text-[11px] ${
+                                isUncertain
+                                  ? 'bg-amber-500/10 border-amber-500/40 text-amber-200'
+                                  : isFem
+                                  ? 'bg-pink-500/10 border-pink-500/30 text-pink-200'
+                                  : 'bg-sky-500/10 border-sky-500/30 text-sky-200'
+                              }`}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => selectSpeakerSegs(ch.speakerId)}
+                                className="font-mono font-bold hover:underline cursor-pointer"
+                              >
+                                {ch.speakerId}
+                              </button>
+                              <span className="text-[10px] opacity-75">({ch.lineCount})</span>
+                              <button
+                                type="button"
+                                onClick={() => toggleCharacterGender(ch.speakerId)}
+                                className={`px-1.5 py-0.5 rounded font-semibold text-[10px] cursor-pointer flex items-center gap-1 ${
+                                  isFem
+                                    ? 'bg-pink-500/25 hover:bg-pink-500/40 text-pink-100'
+                                    : 'bg-sky-500/25 hover:bg-sky-500/40 text-sky-100'
+                                }`}
+                              >
+                                {isFem ? <UserRound className="w-3 h-3" /> : <User className="w-3 h-3" />}
+                                {isFem ? (uiLang === 'km' ? 'ស្រី' : 'F') : (uiLang === 'km' ? 'ប្រុស' : 'M')}
+                              </button>
+                              <span className="text-[10px] font-mono opacity-80">{confPct}%</span>
+                              {ch.locked && <Lock className="w-3 h-3 text-emerald-400 shrink-0" />}
+                              {isUncertain && <AlertTriangle className="w-3 h-3 text-amber-400 shrink-0" />}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    );
+                  })()}
 
                   {/* Multi-Select Character Swap & Instant Regenerate Bar */}
                   {segments.length > 0 && (
@@ -2462,22 +3021,27 @@ export default function App() {
                                       {seg.speakerId}
                                     </button>
                                   )}
-                                  {seg.gender && (
-                                    <span
-                                      title={`Detected speaker: ${seg.gender}`}
-                                      className={`inline-flex items-center justify-center w-5 h-5 rounded-md shrink-0 ${
-                                        seg.gender === 'female'
-                                          ? 'bg-pink-500/15 text-pink-400 border border-pink-500/25'
-                                          : 'bg-sky-500/15 text-sky-400 border border-sky-500/25'
-                                      }`}
-                                    >
-                                      {seg.gender === 'female' ? (
-                                        <UserRound className="w-3 h-3" />
-                                      ) : (
-                                        <User className="w-3 h-3" />
-                                      )}
-                                    </span>
-                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => toggleLineGender(seg.id)}
+                                    title={`Speaker: ${seg.gender || 'male'} — Click to switch Male/Female & lock`}
+                                    className={`inline-flex items-center justify-center w-6 h-5 rounded-md shrink-0 cursor-pointer relative ${
+                                      seg.genderUncertain && !seg.manualGenderLocked
+                                        ? 'bg-amber-500/20 text-amber-300 border border-amber-500/50'
+                                        : seg.gender === 'female'
+                                        ? 'bg-pink-500/15 hover:bg-pink-500/30 text-pink-400 border border-pink-500/25'
+                                        : 'bg-sky-500/15 hover:bg-sky-500/30 text-sky-400 border border-sky-500/25'
+                                    }`}
+                                  >
+                                    {seg.gender === 'female' ? (
+                                      <UserRound className="w-3 h-3" />
+                                    ) : (
+                                      <User className="w-3 h-3" />
+                                    )}
+                                    {seg.manualGenderLocked && (
+                                      <span className="absolute -top-0.5 -right-0.5 w-1.5 h-1.5 rounded-full bg-emerald-400" />
+                                    )}
+                                  </button>
                                   <select
                                     value={seg.voice || settings.defaultVoice}
                                     onChange={(e) => updateSegment(seg.id, { voice: e.target.value })}
@@ -2767,6 +3331,37 @@ export default function App() {
         onClose={() => setShowSeriesMemory(false)}
         settings={settings}
         onSaveSettings={handleSaveSettings}
+        uiLang={uiLang}
+      />
+
+      <ThemePickerModal
+        isOpen={showThemePicker}
+        currentTheme={activeThemeStyle}
+        animationMode={settings.themeAnimationMode || 'auto'}
+        bgOpacity={settings.themeBgOpacity ?? 0.42}
+        customBgUrl={settings.themeCustomBg || ''}
+        effectsEnabled={settings.christmasSnow !== false}
+        onSelectTheme={(id) => {
+          handleSaveSettings({ ...settings, themeStyle: id });
+          playSfx('success');
+        }}
+        onChangeAnimationMode={(mode) => {
+          handleSaveSettings({ ...settings, themeAnimationMode: mode, christmasSnow: mode !== 'off' });
+          playSfx('click');
+        }}
+        onChangeBgOpacity={(val) => {
+          handleSaveSettings({ ...settings, themeBgOpacity: val });
+        }}
+        onChangeCustomBg={(dataUrl) => {
+          handleSaveSettings({ ...settings, themeCustomBg: dataUrl });
+          playSfx('success');
+        }}
+        onToggleEffects={(enabled) => {
+          handleSaveSettings({ ...settings, christmasSnow: enabled });
+          playSfx('click');
+        }}
+        onReplayIntro={() => setShowLaunchSplash(true)}
+        onClose={() => setShowThemePicker(false)}
         uiLang={uiLang}
       />
 

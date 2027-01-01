@@ -12,6 +12,8 @@ engine/.venv/
 engine/__pycache__/
 engine/build/
 engine/dist/
+engine/_native_build/
+test_v130/
 *.pyd
 *.c
 

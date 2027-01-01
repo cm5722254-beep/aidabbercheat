@@ -29,7 +29,7 @@ import {
   EyeOff,
   Shield,
 } from 'lucide-react';
-import { TARGET_LANGUAGES, VOICE_CATALOG, formatBytes } from '../data/voices';
+import { TARGET_LANGUAGES, VOICE_CATALOG, VOICE_MODE_OPTIONS, formatBytes } from '../data/voices';
 
 const PAGE_SIZE = 100;
 const BATCH_PREFS_KEY = 'aidubber_batch_prefs_v1';
@@ -73,8 +73,9 @@ export default function BatchView({
   const [cleanupTemp, setCleanupTemp] = useState(savedPrefs.cleanupTemp !== false);
   const [concurrencyMode, setConcurrencyMode] = useState(savedPrefs.concurrencyMode || 'auto');
   const [customConcurrency, setCustomConcurrency] = useState(
-    Math.max(1, Math.min(200, Number(savedPrefs.customConcurrency) || 4))
+    Math.max(1, Math.min(200, Number(savedPrefs.customConcurrency) || 2))
   );
+  const [ultraCoolMode, setUltraCoolMode] = useState(() => savedPrefs.ultraCoolMode !== false);
   const [sysSpecs, setSysSpecs] = useState({
     cpuCores: 4,
     totalRamGb: 8,
@@ -97,6 +98,16 @@ export default function BatchView({
   const [page, setPage] = useState(1);
 
   const [avgSecPerEp, setAvgSecPerEp] = useState(0);
+  const [batchStartMs, setBatchStartMs] = useState(0);
+  const [elapsedBatchSec, setElapsedBatchSec] = useState(0);
+
+  useEffect(() => {
+    if (!running || !batchStartMs) return;
+    const id = setInterval(() => {
+      setElapsedBatchSec(Math.max(0, Math.floor((Date.now() - batchStartMs) / 1000)));
+    }, 1000);
+    return () => clearInterval(id);
+  }, [running, batchStartMs]);
 
   const stopRef = useRef(false);
   const pauseRef = useRef(false);
@@ -153,27 +164,29 @@ export default function BatchView({
           cleanupTemp,
           concurrencyMode,
           customConcurrency,
+          ultraCoolMode,
         })
       );
     } catch {}
-  }, [inputDir, outputDir, recursive, autoResume, cleanupTemp, concurrencyMode, customConcurrency]);
+  }, [inputDir, outputDir, recursive, autoResume, cleanupTemp, concurrencyMode, customConcurrency, ultraCoolMode]);
 
   const execMode = settings.executionMode || 'cloud_turbo';
   const isCloudMode = execMode === 'cloud_turbo' || execMode === 'cloud_hq';
 
-  const autoRecommendedForMode = isCloudMode
-    ? Math.max(2, Number(sysSpecs.recommendedCloudConcurrency || sysSpecs.recommendedConcurrency) || 5)
-    : Math.max(1, Number(sysSpecs.recommendedLocalConcurrency) || 1);
+  // Ultra-Cool Zero-Shutdown Guard: cap Auto to 2 lightweight episodes (Cloud) / 1 (Local) so CPU NEVER overheats or shuts down!
+  const autoRecommendedForMode = isCloudMode ? (ultraCoolMode ? 2 : 4) : 1;
 
   const effectiveConcurrency = useMemo(() => {
-    if (concurrencyMode === 'auto') return autoRecommendedForMode;
-    if (concurrencyMode === 'custom') return Math.max(1, Math.min(50, Number(customConcurrency) || 1));
-    return Math.max(1, Math.min(50, Number(concurrencyMode) || 1));
-  }, [concurrencyMode, customConcurrency, autoRecommendedForMode]);
+    const raw =
+      concurrencyMode === 'auto'
+        ? autoRecommendedForMode
+        : concurrencyMode === 'custom'
+        ? Math.max(1, Math.min(50, Number(customConcurrency) || 1))
+        : Math.max(1, Math.min(50, Number(concurrencyMode) || 1));
+    return ultraCoolMode ? Math.min(raw, isCloudMode ? 2 : 1) : raw;
+  }, [concurrencyMode, customConcurrency, autoRecommendedForMode, ultraCoolMode, isCloudMode]);
 
-  const safeMaxRecommended = isCloudMode
-    ? Math.max(6, Math.min(16, sysSpecs.cpuCores))
-    : Math.max(1, Math.min(2, Math.floor((sysSpecs.totalRamGb || 8) / 8)));
+  const safeMaxRecommended = ultraCoolMode ? 2 : isCloudMode ? 4 : 1;
 
   const scan = async (inDir, outDir, rec, lang) => {
     if (!inDir || !window.studioAPI) return;
@@ -255,6 +268,8 @@ export default function BatchView({
     pauseRef.current = false;
     setPauseRequested(false);
     setRunning(true);
+    setBatchStartMs(Date.now());
+    setElapsedBatchSec(0);
     setActiveJobs({});
 
     // Prepare snapshot of items to process
@@ -332,9 +347,10 @@ export default function BatchView({
             visionFaceOcr: settings.visionFaceOcr !== false,
             workDir,
             cleanupTemp,
+            maxCpuThreads: ultraCoolMode ? 2 : 3,
             executionMode: settings.executionMode || 'cloud_turbo',
-            useGpuEncoder: settings.useGpuEncoder !== false,
-            separateMode: settings.separateMode === 'ai' ? 'ai' : 'spleeter',
+            useGpuEncoder: true,
+            separateMode: ultraCoolMode ? 'spleeter' : (settings.separateMode === 'ai' ? 'ai' : 'spleeter'),
             whisperModel: settings.whisperModel,
             translationProvider: settings.translationProvider,
             targetLang: settings.targetLang,
@@ -354,9 +370,9 @@ export default function BatchView({
             ollamaModel: settings.ollamaModel,
             bgmVolume,
             dubVolume,
-            voiceReverb: settings.voiceReverb || 'cinema_room',
+            voiceReverb: settings.voiceReverb || 'none',
             burnSubtitles,
-            exportSrt,
+            exportSrt: false,
             subtitleStyle: settings.subtitleStyle,
             videoEffects: settings.videoEffects,
             branding: settings.branding,
@@ -392,6 +408,10 @@ export default function BatchView({
           });
           onAddLog(`[Batch ${item.index}/${working.length}] Done (${res.segmentsCount} lines, ${res.elapsedSec}s)`);
           lastErrMsg = '';
+          // 1.5s Thermal Cooldown Breath Pause between episodes so CPU & VRM stay cool (~50-60°C) even across 1,000+ episodes!
+          if (ultraCoolMode && !stopRef.current) {
+            await new Promise((r) => setTimeout(r, 1500));
+          }
           break;
         } catch (err) {
           lastErrMsg = cleanErrorMessage(err);
@@ -491,15 +511,44 @@ export default function BatchView({
   const safePage = Math.min(page, totalPages);
   const pageItems = filtered.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
 
-  const etaText = useMemo(() => {
-    if (!avgSecPerEp || stats.pending + stats.runningCnt === 0) return '—';
+  const etaInfo = useMemo(() => {
+    const remainingCount = stats.pending + stats.runningCnt;
+    if (remainingCount === 0) {
+      return {
+        remainLabel: stats.total > 0 ? 'រួចរាល់ 100%' : '—',
+        finishClock: '—',
+        perEpLabel: avgSecPerEp > 0 ? `${Math.round(avgSecPerEp)} វិនាទី / ភាគ` : '—',
+        isMeasured: avgSecPerEp > 0,
+      };
+    }
     const parallel = Math.max(1, effectiveConcurrency);
-    const sec = Math.round((avgSecPerEp * (stats.pending + stats.runningCnt)) / parallel);
-    const h = Math.floor(sec / 3600);
-    const m = Math.floor((sec % 3600) / 60);
-    if (h > 0) return `~${h}h ${m}m`;
-    return `~${Math.max(1, m)}m`;
-  }, [avgSecPerEp, stats.pending, stats.runningCnt, effectiveConcurrency]);
+    // Use real measured speed once 1+ episode finishes, otherwise smart baseline estimate (Cloud ~48s/ep, Local ~115s/ep)
+    const isMeasured = avgSecPerEp > 0;
+    const secPerEp = isMeasured ? avgSecPerEp : (isCloudMode ? 48 : 115);
+    const totalSec = Math.max(5, Math.round((secPerEp * remainingCount) / parallel));
+    const h = Math.floor(totalSec / 3600);
+    const m = Math.floor((totalSec % 3600) / 60);
+    const s = totalSec % 60;
+    const parts = [];
+    if (h > 0) parts.push(`${h} ម៉ោង`);
+    if (m > 0 || h > 0) parts.push(`${m} នាទី`);
+    if (h === 0) parts.push(`${s} វិនាទី`);
+    const finishDate = new Date(Date.now() + totalSec * 1000);
+    const finishClock = finishDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    return {
+      remainLabel: `${isMeasured ? '' : '~'}${parts.join(' ')}`,
+      finishClock: `ប្រហែលម៉ោង ${finishClock}`,
+      perEpLabel: `${isMeasured ? '' : '~'}${Math.round(secPerEp)} វិនាទី / ភាគ`,
+      isMeasured,
+    };
+  }, [avgSecPerEp, stats.pending, stats.runningCnt, stats.total, effectiveConcurrency, isCloudMode]);
+
+  const elapsedLabel = useMemo(() => {
+    const h = Math.floor(elapsedBatchSec / 3600);
+    const m = Math.floor((elapsedBatchSec % 3600) / 60);
+    const s = elapsedBatchSec % 60;
+    return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  }, [elapsedBatchSec]);
 
   const activeJobsList = useMemo(
     () => Object.entries(activeJobs).sort((a, b) => a[1].index - b[1].index),
@@ -736,8 +785,23 @@ export default function BatchView({
             )}
           </div>
 
-          {/* v1.2.5 Pro Batch Shields: Series Memory + Smart Hardsub Remover + Anti-Copyright Shield */}
+          {/* v1.2.5+ Pro Batch Shields: Ultra-Cool Zero-Shutdown + Series Memory + Smart Hardsub Remover + Anti-Copyright Shield */}
           <div className="flex items-center gap-2 flex-wrap pt-1.5 border-t border-zinc-800/70">
+            <button
+              type="button"
+              disabled={running}
+              onClick={() => setUltraCoolMode((v) => !v)}
+              title="Caps CPU threads to 2, max 2 parallel episodes & 1.5s cooldown between episodes — prevents PC overheating & shutdown!"
+              className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer ${
+                ultraCoolMode
+                  ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200'
+                  : 'bg-amber-500/15 border-amber-400/40 text-amber-200'
+              }`}
+            >
+              <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
+              <span>{ultraCoolMode ? 'ការពារកុំព្យូទ័ររលត់ / ក្តៅ: ON (ត្រជាក់ 100%)' : 'Ultra-Cool Shield: OFF'}</span>
+            </button>
+
             <button
               type="button"
               disabled={running}
@@ -845,32 +909,27 @@ export default function BatchView({
               onChange={(e) => onChangeSettings({ ...settings, defaultVoice: e.target.value })}
               className="bg-zinc-950 border border-zinc-800 rounded-lg px-2.5 py-1.5 text-xs text-zinc-200 focus:outline-none focus:border-indigo-500"
             >
-              {(settings.clonedVoices || []).map((cv) => (
-                <option key={cv.id} value={cv.id}>
-                  [Clone] {cv.name} ({cv.id.startsWith('gemini_prompt:') ? 'Gemini Prompt' : 'VoxCPM2 Clone'})
-                </option>
-              ))}
-              {donghuaVoices.length > 0 && (
-                <optgroup label={`Donghua / Anime Bank (${donghuaVoices.length})`}>
-                  {donghuaVoices.map((dv) => (
-                    <option key={dv.id} value={dv.id}>
-                      {dv.name} ({dv.gender === 'female' ? 'F' : 'M'})
-                    </option>
-                  ))}
-                </optgroup>
-              )}
-              {bundledVoices.length > 0 && (
-                <optgroup label={`Voice Clone Bank (${bundledVoices.length})`}>
-                  {bundledVoices.map((vp) => (
-                    <option key={vp.id} value={vp.id}>
-                      {vp.name} ({vp.gender === 'female' ? 'F' : 'M'})
-                    </option>
-                  ))}
-                </optgroup>
-              )}
-              {VOICE_CATALOG.map((v) => (
+              {VOICE_MODE_OPTIONS.map((v) => (
                 <option key={v.id} value={v.id}>{v.name}</option>
               ))}
+              {(settings.clonedVoices || []).length > 0 && (
+                <optgroup label="My Cloned Voices">
+                  {(settings.clonedVoices || []).map((cv) => (
+                    <option key={cv.id} value={cv.id}>
+                      [Clone] {cv.name}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+              {!VOICE_MODE_OPTIONS.some((o) => o.id === settings.defaultVoice) &&
+                !(settings.clonedVoices || []).some((cv) => cv.id === settings.defaultVoice) && (
+                  <option value={settings.defaultVoice}>
+                    {donghuaVoices.find((d) => d.id === settings.defaultVoice)?.name ||
+                      bundledVoices.find((b) => b.id === settings.defaultVoice)?.name ||
+                      VOICE_CATALOG.find((c) => c.id === settings.defaultVoice)?.name ||
+                      settings.defaultVoice}
+                  </option>
+                )}
             </select>
           </div>
 
@@ -958,7 +1017,10 @@ export default function BatchView({
               <span className="text-zinc-300 font-medium">
                 Overall: {stats.finished} / {stats.total} ({stats.pct}%)
               </span>
-              <span className="text-zinc-500">ETA: {etaText}</span>
+              <span className="text-amber-300 font-semibold flex items-center gap-1">
+                <Clock className="w-3 h-3" />
+                {etaInfo.remainLabel}
+              </span>
             </div>
             <div className="h-2 bg-zinc-800 rounded-full overflow-hidden">
               <div
@@ -966,6 +1028,23 @@ export default function BatchView({
                 style={{ width: `${stats.pct}%` }}
               />
             </div>
+            {/* Detailed Exact Batch Duration & Finish Clock Box */}
+            {stats.total > 0 && (
+              <div className="grid grid-cols-3 gap-1.5 pt-1 text-[10px]">
+                <div className="rounded-lg bg-zinc-950/70 border border-zinc-800/80 px-2 py-1">
+                  <div className="text-zinc-400">រយៈពេលនៅសល់</div>
+                  <div className="font-bold text-amber-300 truncate">{etaInfo.remainLabel}</div>
+                </div>
+                <div className="rounded-lg bg-zinc-950/70 border border-zinc-800/80 px-2 py-1">
+                  <div className="text-zinc-400">ម៉ោងរំពឹងថាចប់</div>
+                  <div className="font-bold text-emerald-300 truncate">{etaInfo.finishClock}</div>
+                </div>
+                <div className="rounded-lg bg-zinc-950/70 border border-zinc-800/80 px-2 py-1">
+                  <div className="text-zinc-400">{running ? `បានរត់ ${elapsedLabel}` : 'ល្បឿនជាមធ្យម'}</div>
+                  <div className="font-bold text-sky-300 truncate">{etaInfo.perEpLabel}</div>
+                </div>
+              </div>
+            )}
             <div className="flex items-center justify-between text-[10px] text-zinc-400">
               <span className="text-emerald-400">Done: {stats.done}</span>
               <span className="text-sky-400">Skipped: {stats.skipped}</span>

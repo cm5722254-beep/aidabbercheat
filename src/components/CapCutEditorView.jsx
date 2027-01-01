@@ -191,6 +191,10 @@ export default function CapCutEditorView({
     vignette: false,
     fadeIn: 0,
     fadeOut: 0,
+    videoEffect: 'none',
+    clipTransition: 'none',
+    exportResolution: 'original',
+    exportFps: 0,
     aspectRatio: 'original',
     bgMode: 'blur',
     bgColor: '#09090b',
@@ -230,6 +234,10 @@ export default function CapCutEditorView({
     bgmPath: '',
     bgmVolume: 0.3,
     bgmLoop: true,
+    noiseReduce: false,
+    voiceEnhance: false,
+    audioFade: false,
+    voiceEffect: 'none',
   });
 
   // Inspector & Status
@@ -836,7 +844,7 @@ export default function CapCutEditorView({
         burnCaptions,
         subtitleStyle,
         audio: audioCfg,
-        useGpuEncoder: settings?.useGpuEncoder !== false,
+        useGpuEncoder: settings?.useGpuEncoder === true,
       });
       const data = res?.data && typeof res.data === 'object' ? res.data : res || { outputPath: outPath };
       setLastOutput(data);
@@ -1707,6 +1715,98 @@ export default function CapCutEditorView({
             {/* TAB 3: COLOR GRADING & FX */}
             {inspectorTab === 'color' && (
               <div className="space-y-3.5">
+                {/* 8 Real CapCut Pro Video Effects */}
+                <div className="p-2.5 rounded-xl bg-zinc-900/75 border border-zinc-800 space-y-2">
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-amber-300 flex items-center gap-1.5">
+                    <Sparkles className="w-3.5 h-3.5" />
+                    {isKm ? 'បែបផែនវីដេអូ CapCut Pro (៨ បែបពិតប្រាកដ)' : '8 Real CapCut Video Effects'}
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {[
+                      { id: 'none', label: isKm ? 'ដើម (None)' : 'None' },
+                      { id: 'shake', label: isKm ? 'រំញ័រកាមេរ៉ា (Shake)' : 'Action Shake' },
+                      { id: 'vhs_retro', label: 'VHS Retro' },
+                      { id: 'glitch_rgb', label: 'Glitch RGB' },
+                      { id: 'dreamy_glow', label: isKm ? 'ពន្លឺសុបិន (Glow)' : 'Dreamy Glow' },
+                      { id: 'cinema_bars', label: isKm ? 'ស៊ុមភាពយន្ត 2.35:1' : 'Cinema Bars' },
+                      { id: 'film_grain', label: isKm ? 'Film Grain កុន' : 'Film Grain' },
+                      { id: 'edge_anime', label: isKm ? 'គំនូរ Anime Edge' : 'Anime Edge' },
+                    ].map((fx) => (
+                      <button
+                        key={fx.id}
+                        type="button"
+                        onClick={() => setVideoEffects((prev) => ({ ...prev, videoEffect: fx.id }))}
+                        className={`px-2 py-1.5 rounded-lg text-[10.5px] font-semibold border cursor-pointer truncate ${
+                          (videoEffects.videoEffect || 'none') === fx.id
+                            ? 'studio-btn-primary text-white border-transparent'
+                            : 'bg-zinc-950/70 border-zinc-800 text-zinc-300 hover:border-zinc-700'
+                        }`}
+                      >
+                        {fx.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* 6 Real CapCut Clip Transitions */}
+                <div className="p-2.5 rounded-xl bg-zinc-900/75 border border-zinc-800 space-y-2">
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-sky-300">
+                    {isKm ? 'ប្តូរឈុត CapCut Transitions (ចន្លោះឃ្លីប)' : '6 Real Clip Transitions'}
+                  </div>
+                  <div className="grid grid-cols-3 gap-1">
+                    {[
+                      { id: 'none', label: isKm ? 'កាត់ផ្ទាល់' : 'Cut' },
+                      { id: 'fade', label: isKm ? 'រលាយ' : 'Fade' },
+                      { id: 'fadeblack', label: isKm ? 'ងងឹតភ្លឺ' : 'Black' },
+                      { id: 'wipeleft', label: isKm ? 'រុញឆ្វេង' : 'Wipe' },
+                      { id: 'slideup', label: isKm ? 'រុញឡើង' : 'Slide Up' },
+                      { id: 'circleopen', label: 'Zoom' },
+                    ].map((tr) => (
+                      <button
+                        key={tr.id}
+                        type="button"
+                        onClick={() => setVideoEffects((prev) => ({ ...prev, clipTransition: tr.id }))}
+                        className={`px-2 py-1 rounded-lg text-[10px] font-semibold border cursor-pointer ${
+                          (videoEffects.clipTransition || 'none') === tr.id
+                            ? 'bg-indigo-600 text-white border-indigo-400'
+                            : 'bg-zinc-950/70 border-zinc-800 text-zinc-300 hover:border-zinc-700'
+                        }`}
+                      >
+                        {tr.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Real Export Resolution & FPS Selector */}
+                <div className="p-2.5 rounded-xl bg-zinc-900/75 border border-zinc-800 grid grid-cols-2 gap-2">
+                  <div>
+                    <div className="text-[10px] font-semibold text-zinc-400 mb-1">{isKm ? 'គុណភាព Export:' : 'Resolution:'}</div>
+                    <select
+                      value={videoEffects.exportResolution || 'original'}
+                      onChange={(e) => setVideoEffects((prev) => ({ ...prev, exportResolution: e.target.value }))}
+                      className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-2 py-1 text-[11px] text-zinc-100"
+                    >
+                      <option value="original">{isKm ? 'ដើម (Original)' : 'Original'}</option>
+                      <option value="720p">720p HD</option>
+                      <option value="1080p">1080p Full HD</option>
+                      <option value="4k">4K Ultra HD</option>
+                    </select>
+                  </div>
+                  <div>
+                    <div className="text-[10px] font-semibold text-zinc-400 mb-1">{isKm ? 'ល្បឿនរូបភាព (FPS):' : 'Frame Rate:'}</div>
+                    <select
+                      value={videoEffects.exportFps || 0}
+                      onChange={(e) => setVideoEffects((prev) => ({ ...prev, exportFps: Number(e.target.value) }))}
+                      className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-2 py-1 text-[11px] text-zinc-100"
+                    >
+                      <option value={0}>{isKm ? 'ដើម (Original)' : 'Original'}</option>
+                      <option value={30}>30 FPS</option>
+                      <option value={60}>60 FPS (Smooth)</option>
+                    </select>
+                  </div>
+                </div>
+
                 <div>
                   <div className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400 mb-1.5">
                     {isKm ? 'ពណ៌ CapCut ១២ បែប' : '12 CapCut Color Filters'}
@@ -2070,6 +2170,70 @@ export default function CapCutEditorView({
             {/* TAB 6: AUDIO, BGM & CLIP SPEED */}
             {inspectorTab === 'audio' && (
               <div className="space-y-3.5">
+                {/* CapCut Audio Pro: Noise Reduce, Voice Enhance, Fade & Voice Changer */}
+                <div className="p-3 rounded-xl bg-zinc-900/75 border border-zinc-800 space-y-2.5">
+                  <div className="text-xs font-bold text-amber-300 flex items-center gap-1.5">
+                    <Volume2 className="w-4 h-4" />
+                    {isKm ? 'CapCut Audio Pro (សំឡេងស្អាត & ប្តូរសំឡេង)' : 'CapCut Audio Pro & Voice Effects'}
+                  </div>
+                  <div className="grid grid-cols-1 gap-1.5 text-[11px]">
+                    <label className="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-zinc-950/70 border border-zinc-800 cursor-pointer">
+                      <span className="text-zinc-200">{isKm ? 'កាត់សំឡេងរំខាន (Noise Reduction)' : 'Noise Reduction'}</span>
+                      <input
+                        type="checkbox"
+                        checked={!!audioCfg.noiseReduce}
+                        onChange={(e) => setAudioCfg((prev) => ({ ...prev, noiseReduce: e.target.checked }))}
+                        className="accent-indigo-500 w-3.5 h-3.5"
+                      />
+                    </label>
+                    <label className="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-zinc-950/70 border border-zinc-800 cursor-pointer">
+                      <span className="text-zinc-200">{isKm ? 'បង្កើនសំឡេងច្បាស់ Studio (Voice Enhance)' : 'Studio Voice Enhance'}</span>
+                      <input
+                        type="checkbox"
+                        checked={!!audioCfg.voiceEnhance}
+                        onChange={(e) => setAudioCfg((prev) => ({ ...prev, voiceEnhance: e.target.checked }))}
+                        className="accent-indigo-500 w-3.5 h-3.5"
+                      />
+                    </label>
+                    <label className="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-zinc-950/70 border border-zinc-800 cursor-pointer">
+                      <span className="text-zinc-200">{isKm ? 'សំឡេងឡើង/ចុះរលូន (Audio Fade In/Out)' : 'Audio Fade In / Out'}</span>
+                      <input
+                        type="checkbox"
+                        checked={!!audioCfg.audioFade}
+                        onChange={(e) => setAudioCfg((prev) => ({ ...prev, audioFade: e.target.checked }))}
+                        className="accent-indigo-500 w-3.5 h-3.5"
+                      />
+                    </label>
+                  </div>
+                  <div>
+                    <div className="text-[10px] font-semibold text-zinc-400 mb-1">
+                      {isKm ? 'ប្តូរសំឡេង (Voice Changer):' : 'Voice Changer:'}
+                    </div>
+                    <div className="grid grid-cols-3 gap-1">
+                      {[
+                        { id: 'none', label: isKm ? 'ធម្មតា' : 'Normal' },
+                        { id: 'deep_male', label: isKm ? 'ប្រុសធំ' : 'Deep' },
+                        { id: 'high_female', label: isKm ? 'ស្រីស្រួយ' : 'High' },
+                        { id: 'chipmunk', label: isKm ? 'តុក្កតា' : 'Chipmunk' },
+                        { id: 'robot_echo', label: isKm ? 'រ៉ូបូត Echo' : 'Robot' },
+                      ].map((ve) => (
+                        <button
+                          key={ve.id}
+                          type="button"
+                          onClick={() => setAudioCfg((prev) => ({ ...prev, voiceEffect: ve.id }))}
+                          className={`px-2 py-1 rounded-lg text-[10px] font-semibold border cursor-pointer ${
+                            (audioCfg.voiceEffect || 'none') === ve.id
+                              ? 'studio-btn-primary text-white border-transparent'
+                              : 'bg-zinc-950/70 border-zinc-800 text-zinc-300 hover:border-zinc-700'
+                          }`}
+                        >
+                          {ve.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
                 <div className="p-3 rounded-xl bg-zinc-900/70 border border-zinc-800 space-y-2.5">
                   <div className="text-xs font-bold text-zinc-100 flex items-center gap-1.5">
                     <Gauge className="w-4 h-4 text-indigo-400" />

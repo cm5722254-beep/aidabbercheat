@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useRef } from 'react';
 import {
   KeyRound,
   Plus,
@@ -23,6 +23,7 @@ import {
   Cookie,
 } from 'lucide-react';
 import { supabase, OAUTH_REDIRECT_URL } from '../lib/supabase';
+import OrbitalPoolVisualizer from './OrbitalPoolVisualizer';
 
 function maskKey(k) {
   const s = (k || '').trim();
@@ -60,7 +61,44 @@ export default function QuotaPoolView({
   const [filterStatus, setFilterStatus] = useState('all');
   const [search, setSearch] = useState('');
 
+  // Orbital Core Router real-time state
+  const [inFlightMap, setInFlightMap] = useState({});
+  const [streamLog, setStreamLog] = useState(null);
+  const [sessionStats, setSessionStats] = useState({ served: 0, failed: 0 });
+  const rrCursorRef = useRef(0);
+  const testSeqRef = useRef(0);
+  const addKeyInputRef = useRef(null);
+  const geminiKeysRef = useRef([]);
+
   const geminiKeys = Array.isArray(settings.geminiKeys) ? settings.geminiKeys : [];
+  geminiKeysRef.current = geminiKeys;
+  const routingStrategy = settings.poolRoutingStrategy || 'round_robin';
+
+  const setNodeInFlight = (id, delta) => {
+    setInFlightMap((prev) => {
+      const nextVal = Math.max(0, Number(prev[id] || 0) + delta);
+      if (nextVal === 0) {
+        const copy = { ...prev };
+        delete copy[id];
+        return copy;
+      }
+      return { ...prev, [id]: nextVal };
+    });
+  };
+
+  const handleChangeStrategy = (strategy) => {
+    onChangeSettings({
+      ...settings,
+      poolRoutingStrategy: strategy,
+    });
+  };
+
+  const handleFocusAddKey = () => {
+    if (addKeyInputRef.current) {
+      addKeyInputRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      setTimeout(() => addKeyInputRef.current?.focus(), 250);
+    }
+  };
 
   const savePool = (nextList) => {
     const firstActive = nextList.find((k) => k.enabled && k.key)?.key || '';
@@ -650,40 +688,199 @@ export default function QuotaPoolView({
     }
   };
 
-  const handleTestOne = async (entry) => {
-    if (!window.studioAPI?.runEngine) return;
-    setTestingKeyId(entry.id);
+  const executeLiveGeminiPing = async (entry) => {
+    const apiKey = (entry.key || '').trim();
+    const t0 = performance.now();
+    const seq = ++testSeqRef.current;
+    const nodeName = entry.label || entry.email || maskKey(apiKey);
+
+    setNodeInFlight(entry.id, 1);
+    setStreamLog({
+      state: 'streaming',
+      seq,
+      text: `Routing to ${nodeName} via gemini-2.5-flash...`,
+    });
+
     try {
-      const res = await window.studioAPI.runEngine('test_gemini_key', {
-        apiKey: entry.key || '',
-        geminiApiKeys: geminiKeys,
-      });
-      savePool(
-        geminiKeys.map((k) =>
+      // If entry has a direct AIza... Gemini API key, call official Google Gemini REST endpoint directly
+      if (apiKey && apiKey.startsWith('AIza')) {
+        const modelsToTry = ['gemini-2.5-flash', 'gemini-2.0-flash'];
+        let lastStatus = 0;
+        let lastErrText = '';
+
+        for (const model of modelsToTry) {
+          const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+          const resp = await fetch(url, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              contents: [{ parts: [{ text: 'Reply with only: OK' }] }],
+              generationConfig: { maxOutputTokens: 8, temperature: 0 },
+            }),
+          });
+          lastStatus = resp.status;
+          const elapsed = ((performance.now() - t0) / 1000).toFixed(1);
+
+          if (resp.ok) {
+            const data = await resp.json();
+            const replyText = (
+              data?.candidates?.[0]?.content?.parts?.[0]?.text || 'OK'
+            )
+              .trim()
+              .replace(/\s+/g, ' ')
+              .slice(0, 24);
+
+            const nextList = geminiKeysRef.current.map((k) =>
+              k.id === entry.id
+                ? {
+                    ...k,
+                    status: 'active',
+                    requests: Number(k.requests || 0) + 1,
+                    lastError: `${elapsed}s OK`,
+                  }
+                : k
+            );
+            savePool(nextList);
+            setSessionStats((s) => ({ ...s, served: s.served + 1 }));
+            setStreamLog({
+              state: 'ok',
+              seq,
+              text: `${model} answered in ${elapsed}s ("${replyText}")`,
+            });
+            onAddLog?.(`[Pool Router] ${nodeName} (${model}) answered in ${elapsed}s ("${replyText}")`);
+            return { ok: true, status: 'active' };
+          }
+
+          if (resp.status === 404 && model !== modelsToTry[modelsToTry.length - 1]) {
+            continue;
+          }
+
+          let errMsg = `HTTP ${resp.status}`;
+          try {
+            const errJson = await resp.json();
+            if (errJson?.error?.message) errMsg = errJson.error.message;
+          } catch {}
+          lastErrText = `[${resp.status}]: ${errMsg}`;
+          break;
+        }
+
+        const elapsed = ((performance.now() - t0) / 1000).toFixed(1);
+        const mappedStatus = lastStatus === 429 ? 'cooldown' : 'invalid';
+        const nextList = geminiKeysRef.current.map((k) =>
           k.id === entry.id
             ? {
                 ...k,
-                status: res?.status || (res?.ok ? 'active' : 'invalid'),
-                lastError: res?.ok
+                status: mappedStatus,
+                lastError: lastErrText || `[${lastStatus}]: HTTP ${lastStatus}`,
+              }
+            : k
+        );
+        savePool(nextList);
+        setSessionStats((s) => ({ ...s, failed: s.failed + 1 }));
+        setStreamLog({
+          state: 'error',
+          seq,
+          text: `${nodeName} failed in ${elapsed}s — ${lastErrText || `HTTP ${lastStatus}`}`,
+        });
+        return { ok: false, status: mappedStatus };
+      }
+
+      // Fallback for AQ. keys or Shared Pool via Electron Engine
+      if (window.studioAPI?.runEngine) {
+        const res = await window.studioAPI.runEngine('test_gemini_key', {
+          apiKey,
+          geminiApiKeys: geminiKeysRef.current,
+        });
+        const elapsed = ((performance.now() - t0) / 1000).toFixed(1);
+        const ok = !!res?.ok;
+        const status = res?.status || (ok ? 'active' : 'invalid');
+        const nextList = geminiKeysRef.current.map((k) =>
+          k.id === entry.id
+            ? {
+                ...k,
+                status,
+                requests: ok ? Number(k.requests || 0) + 1 : Number(k.requests || 0),
+                lastError: ok
                   ? res.viaSharedPool
-                    ? `Shared Pool ${res.latencyMs || 0}ms OK`
-                    : `${res.latencyMs || 0}ms OK`
+                    ? `Shared Pool ${elapsed}s OK`
+                    : `${elapsed}s OK`
                   : res?.message || 'Verification failed',
               }
             : k
-        )
-      );
+        );
+        savePool(nextList);
+        setSessionStats((s) => ({
+          served: s.served + (ok ? 1 : 0),
+          failed: s.failed + (ok ? 0 : 1),
+        }));
+        setStreamLog({
+          state: ok ? 'ok' : 'error',
+          seq,
+          text: ok
+            ? `gemini-2.5-flash answered in ${elapsed}s ("OK") via ${nodeName}`
+            : `${nodeName} failed in ${elapsed}s — ${res?.message || 'Verification failed'}`,
+        });
+        return { ok, status };
+      }
+
+      setStreamLog({
+        state: 'error',
+        seq,
+        text: `${nodeName} has no API key attached yet.`,
+      });
+      return { ok: false, status: 'untested' };
     } catch (err) {
-      savePool(
-        geminiKeys.map((k) => (k.id === entry.id ? { ...k, status: 'invalid', lastError: err.message } : k))
-      );
+      const elapsed = ((performance.now() - t0) / 1000).toFixed(1);
+      setSessionStats((s) => ({ ...s, failed: s.failed + 1 }));
+      setStreamLog({
+        state: 'error',
+        seq,
+        text: `${nodeName} network error in ${elapsed}s (${err.message})`,
+      });
+      return { ok: false, status: 'invalid' };
+    } finally {
+      setNodeInFlight(entry.id, -1);
+    }
+  };
+
+  const handleSendTest = async () => {
+    const current = geminiKeysRef.current;
+    const enabledKeys = current.filter((k) => k.enabled && ((k.key || '').trim() || hasSharedPoolKey));
+    if (!enabledKeys.length) {
+      setNotice('Add and enable at least one Gemini API key before sending a live test.');
+      handleFocusAddKey();
+      return;
+    }
+
+    // Prefer healthy keys (not invalid/cooldown), fallback to any enabled key
+    const healthy = enabledKeys.filter((k) => k.status !== 'invalid' && k.status !== 'cooldown');
+    const candidates = healthy.length > 0 ? healthy : enabledKeys;
+
+    let chosen = candidates[0];
+    if (routingStrategy === 'least_used') {
+      chosen = [...candidates].sort((a, b) => Number(a.requests || 0) - Number(b.requests || 0))[0];
+    } else if (routingStrategy === 'random') {
+      chosen = candidates[Math.floor(Math.random() * candidates.length)];
+    } else {
+      const idx = rrCursorRef.current % candidates.length;
+      rrCursorRef.current += 1;
+      chosen = candidates[idx];
+    }
+
+    await executeLiveGeminiPing(chosen);
+  };
+
+  const handleTestOne = async (entry) => {
+    setTestingKeyId(entry.id);
+    try {
+      await executeLiveGeminiPing(entry);
     } finally {
       setTestingKeyId('');
     }
   };
 
   const handleTestAll = async () => {
-    if (!window.studioAPI?.runEngine || testingAll) return;
+    if (testingAll) return;
     const targets = geminiKeys.filter((k) => k.enabled && ((k.key || '').trim() || hasSharedPoolKey));
     if (!targets.length) return;
 
@@ -691,9 +888,9 @@ export default function QuotaPoolView({
     setTestProgress({ done: 0, total: targets.length });
     setNotice(`Testing ${targets.length} enabled account(s) in batches of 5...`);
 
-    const updates = new Map();
     const BATCH = 5;
     let done = 0;
+    let ok = 0, cd = 0, bad = 0;
 
     try {
       for (let i = 0; i < targets.length; i += BATCH) {
@@ -701,36 +898,16 @@ export default function QuotaPoolView({
         await Promise.all(
           chunk.map(async (entry) => {
             try {
-              const res = await window.studioAPI.runEngine('test_gemini_key', {
-                apiKey: entry.key || '',
-                geminiApiKeys: geminiKeys,
-              });
-              updates.set(entry.id, {
-                status: res?.status || (res?.ok ? 'active' : 'invalid'),
-                lastError: res?.ok
-                  ? res.viaSharedPool
-                    ? `Shared Pool ${res.latencyMs || 0}ms OK`
-                    : `${res.latencyMs || 0}ms OK`
-                  : res?.message || 'Verification failed',
-              });
-            } catch (err) {
-              updates.set(entry.id, { status: 'invalid', lastError: err.message });
+              const r = await executeLiveGeminiPing(entry);
+              if (r.status === 'active') ok++;
+              else if (r.status === 'cooldown') cd++;
+              else bad++;
             } finally {
               done++;
               setTestProgress({ done, total: targets.length });
             }
           })
         );
-      }
-
-      const nextList = geminiKeys.map((k) => (updates.has(k.id) ? { ...k, ...updates.get(k.id) } : k));
-      savePool(nextList);
-
-      let ok = 0, cd = 0, bad = 0;
-      for (const v of updates.values()) {
-        if (v.status === 'active') ok++;
-        else if (v.status === 'cooldown') cd++;
-        else bad++;
       }
       setNotice(`Live verification complete: ${ok} Active, ${cd} Cooldown (429), ${bad} Invalid.`);
     } finally {
@@ -759,7 +936,7 @@ export default function QuotaPoolView({
   };
 
   return (
-    <div className="flex-1 flex flex-col min-h-0 overflow-hidden p-5 gap-4">
+    <div className="flex-1 flex flex-col min-h-0 overflow-y-auto p-5 gap-4">
       {/* Header */}
       <div className="flex items-center justify-between gap-4 flex-wrap shrink-0">
         <div>
@@ -806,6 +983,23 @@ export default function QuotaPoolView({
           </button>
         </div>
       </div>
+
+      {/* Gemini Pool PRO — Real Live Orbital Core Router Visualizer */}
+      <OrbitalPoolVisualizer
+        geminiKeys={geminiKeys}
+        routingStrategy={routingStrategy}
+        onChangeStrategy={handleChangeStrategy}
+        inFlightMap={inFlightMap}
+        onSendTest={handleSendTest}
+        onVerifyAll={handleTestAll}
+        onTestNode={handleTestOne}
+        onFocusAddKey={handleFocusAddKey}
+        testingAll={testingAll}
+        testProgress={testProgress}
+        streamLog={streamLog}
+        sessionStats={sessionStats}
+        hasSharedPoolKey={hasSharedPoolKey}
+      />
 
       {/* Live Pool Telemetry Cards */}
       <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 shrink-0">
@@ -923,6 +1117,7 @@ export default function QuotaPoolView({
             <option value="free">Free Tier</option>
           </select>
           <input
+            ref={addKeyInputRef}
             type="password"
             value={keyInput}
             onChange={(e) => setKeyInput(e.target.value)}

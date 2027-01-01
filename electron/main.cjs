@@ -329,7 +329,11 @@ async function ensureCloudEngineReady(win) {
     });
   } else {
     ensureCloudEngineReady(mainWindow).then((ok) => {
-      if (!ok || !mainWindow || mainWindow.isDestroyed()) return;
+      if (!mainWindow || mainWindow.isDestroyed()) return;
+      if (!ok) {
+        mainWindow.loadFile(path.join(__dirname, 'offline.html')).catch(() => {});
+        return;
+      }
       mainWindow.loadURL(CLOUD_APP_URL).catch(() => {
         mainWindow.loadFile(path.join(__dirname, 'offline.html'));
       });

@@ -50,7 +50,7 @@ const POSITIONS = [
 ];
 
 export const DEFAULT_SUBTITLE_STYLE = {
-  fontName: 'Battambang',
+  fontName: 'Noto Sans Khmer',
   preset: 'drama_yellow',
   fontSize: 22,
   position: 'bottom',
